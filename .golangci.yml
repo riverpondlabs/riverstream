@@ -1,0 +1,67 @@
+version: "2"
+
+run:
+  timeout: 10m
+
+linters:
+  default: none
+  enable:
+    - asasalint
+    - asciicheck
+    - bodyclose
+    - copyloopvar
+    - errcheck
+    - gochecknoinits
+    - gochecksumtype
+    - govet
+    - ineffassign
+    - misspell
+    - nakedret
+    - nilerr
+    - predeclared
+    - reassign
+    - revive
+    - staticcheck
+    - unconvert
+    - unused
+    - usestdlibvars
+    - wastedassign
+    - whitespace
+  settings:
+    errcheck:
+      check-type-assertions: true
+      check-blank: false
+    govet:
+      enable:
+        - shadow
+    revive:
+      rules:
+        - name: package-comments
+        - name: exported
+        - name: error-strings
+        - name: error-naming
+        - name: var-naming
+        - name: indent-error-flow
+        - name: early-return
+        - name: unreachable-code
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: empty-block
+        - name: range-val-address
+        - name: waitgroup-by-value
+  exclusions:
+    generated: lax
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - govet
+          - gochecknoinits
+          - unconvert
+          - wastedassign
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

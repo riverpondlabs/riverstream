@@ -1,0 +1,26 @@
+# Build output
+/riverstream
+/riverstream.exe
+/bin/
+/dist/
+
+# Local data
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Test and tooling output
+*.out
+coverage.*
+*.test
+*.prof
+
+# Editors
+/.vscode/
+/.idea/
+
+# Agent tooling state
+/.zcode/
