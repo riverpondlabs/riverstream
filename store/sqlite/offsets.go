@@ -1,0 +1,126 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/riverpondlabs/riverstream/store"
+)
+
+// CommitOffsets stores a group's committed positions.
+func (b *Backend) CommitOffsets(ctx context.Context, name string, commits []store.OffsetCommit) ([]error, error) {
+	// A commit to a partition that does not exist fails on its own; the
+	// others are stored.
+	return write(ctx, b, func(tx *sql.Tx) ([]error, error) {
+		id, err := groupSeq(ctx, tx, name)
+		if err != nil {
+			return nil, err
+		}
+		failed := make([]error, len(commits))
+		now := time.Now().UnixMilli()
+		for i, c := range commits {
+			failed[i] = commitOffset(ctx, tx, id, c, now)
+		}
+		return failed, nil
+	})
+}
+
+// commitOffset stores one committed position, or reports the partition it
+// cannot be stored for.
+func commitOffset(ctx context.Context, tx *sql.Tx, groupID int64, c store.OffsetCommit, now int64) error {
+	p, err := partition(ctx, tx, c.Partition)
+	if err != nil {
+		return err
+	}
+	var metadata sql.NullString
+	if c.Metadata != nil {
+		metadata = sql.NullString{String: *c.Metadata, Valid: true}
+	}
+	return run(ctx, tx, `
+		insert into group_offsets (group_id, stream_id, partition, offset, leader_epoch, metadata, committed_at)
+		values (?, ?, ?, ?, ?, ?, ?)
+		on conflict (group_id, stream_id, partition) do update set
+			offset = excluded.offset,
+			leader_epoch = excluded.leader_epoch,
+			metadata = excluded.metadata,
+			committed_at = excluded.committed_at`, groupID, p.streamID, c.Partition.Partition, c.Offset, c.LeaderEpoch, metadata, now)
+}
+
+// committedColumns are the columns of a committed position, as FetchOffsets
+// reads them. The stream's name comes first, to tell partitions apart.
+const committedColumns = `s.name, o.partition, o.offset, o.leader_epoch, o.metadata, o.committed_at`
+
+// scanCommitted reads a committed position.
+func scanCommitted(row interface{ Scan(dest ...any) error }) (store.PartitionRef, store.CommittedOffset, error) {
+	var ref store.PartitionRef
+	var c store.CommittedOffset
+	var metadata sql.NullString
+	var committedAt int64
+	err := row.Scan(&ref.Stream, &ref.Partition, &c.Offset, &c.LeaderEpoch, &metadata, &committedAt)
+	if err != nil {
+		return ref, c, wrap(err)
+	}
+	c.CommittedAt = time.UnixMilli(committedAt).UTC()
+	if metadata.Valid {
+		note := metadata.String
+		c.Metadata = &note
+	}
+	return ref, c, nil
+}
+
+// FetchOffsets returns a group's committed positions.
+func (b *Backend) FetchOffsets(ctx context.Context, name string, partitions []store.PartitionRef) (map[store.PartitionRef]store.CommittedOffset, error) {
+	if partitions == nil {
+		// With no partitions, every position the group committed.
+		return read(ctx, b, func(tx *sql.Tx) (map[store.PartitionRef]store.CommittedOffset, error) {
+			id, err := groupSeq(ctx, tx, name)
+			if err != nil {
+				return nil, err
+			}
+			rows, err := tx.QueryContext(ctx, `
+				select `+committedColumns+`
+				from group_offsets o join streams s on s.seq = o.stream_id
+				where o.group_id = ?`, id)
+			if err != nil {
+				return nil, wrap(err)
+			}
+			defer closeRows(rows)
+			committed := map[store.PartitionRef]store.CommittedOffset{}
+			for rows.Next() {
+				ref, c, err := scanCommitted(rows)
+				if err != nil {
+					return nil, err
+				}
+				committed[ref] = c
+			}
+			return committed, wrap(rows.Err())
+		})
+	}
+	// With partitions, every one of them is answered, whether or not the
+	// group committed to it.
+	return read(ctx, b, func(tx *sql.Tx) (map[store.PartitionRef]store.CommittedOffset, error) {
+		id, err := groupSeq(ctx, tx, name)
+		if err != nil {
+			return nil, err
+		}
+		committed := make(map[store.PartitionRef]store.CommittedOffset, len(partitions))
+		for _, ref := range partitions {
+			row := tx.QueryRowContext(ctx, `
+				select `+committedColumns+`
+				from group_offsets o join streams s on s.seq = o.stream_id
+				where o.group_id = ? and s.name = ? and o.partition = ?`, id, ref.Stream, ref.Partition)
+			_, c, err := scanCommitted(row)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				committed[ref] = store.Uncommitted()
+			case err != nil:
+				return nil, err
+			default:
+				committed[ref] = c
+			}
+		}
+		return committed, nil
+	})
+}

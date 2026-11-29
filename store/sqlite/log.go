@@ -1,0 +1,390 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/record"
+	"github.com/riverpondlabs/riverstream/store"
+)
+
+// Append appends batches to a partition.
+func (b *Backend) Append(ctx context.Context, ref store.PartitionRef, batches []*record.Batch) (store.AppendResult, error) {
+	return write(ctx, b, func(tx *sql.Tx) (store.AppendResult, error) {
+		p, err := partition(ctx, tx, ref)
+		if err != nil {
+			return store.AppendResult{}, err
+		}
+		check, err := store.CheckAppend(p.LogEndOffset, batches, func(producerID int64) (*store.ProducerState, error) {
+			return loadProducer(ctx, tx, p.streamID, ref.Partition, producerID)
+		})
+		if err != nil {
+			return store.AppendResult{}, err
+		}
+		result := check.Result(p.LogStartOffset)
+		if check.Duplicate != nil {
+			// Nothing is appended. The producers' states were only
+			// read, so there is nothing to roll back.
+			return result, errAbort
+		}
+		var added int64
+		for _, batch := range check.Stored {
+			if err := run(ctx, tx, `
+				insert into batches (stream_id, partition, first_offset, last_offset, max_timestamp, size_bytes, data)
+				values (?, ?, ?, ?, ?, ?, ?)`, p.streamID, ref.Partition, batch.BaseOffset, batch.LastOffset(), batch.MaxTimestamp, batch.Size(), batch.Bytes()); err != nil {
+				return store.AppendResult{}, err
+			}
+			added += int64(batch.Size())
+		}
+		for producerID, state := range check.States {
+			if err := saveProducer(ctx, tx, p.streamID, ref.Partition, producerID, state); err != nil {
+				return store.AppendResult{}, err
+			}
+		}
+		if err := run(ctx, tx, `
+			update stream_partitions set log_end_offset = ?, size_bytes = size_bytes + ?
+			where stream_id = ? and partition = ?`, check.Next, added, p.streamID, ref.Partition); err != nil {
+			return store.AppendResult{}, err
+		}
+		return result, nil
+	})
+}
+
+// parseStored reads the batch stored at an offset.
+func parseStored(raw []byte, first int64) (*record.Batch, error) {
+	batch, err := record.Parse(raw)
+	if err != nil {
+		return nil, errs.Wrapf(err, errs.Unavailable, "the batch stored at offset %d", first)
+	}
+	return batch, nil
+}
+
+// storedBatch reads the batch stored at an offset, which the index says runs
+// up to last.
+func storedBatch(raw []byte, first, last int64) (*record.Batch, error) {
+	batch, err := parseStored(raw, first)
+	if err != nil {
+		return nil, err
+	}
+	if batch.BaseOffset != first || batch.LastOffset() != last {
+		return nil, errs.New(errs.Unavailable, "the batch stored at offset %d says it ends at %d, where the index says %d", first, batch.LastOffset(), last)
+	}
+	return batch, nil
+}
+
+// recordsOf reads the records of the batch stored at an offset.
+func recordsOf(raw []byte, first int64) ([]record.Record, error) {
+	batch, err := parseStored(raw, first)
+	if err != nil {
+		return nil, err
+	}
+	records, err := batch.Records()
+	if err != nil {
+		return nil, errs.Wrapf(err, errs.Unavailable, "the records of the batch stored at offset %d", first)
+	}
+	return records, nil
+}
+
+// Read returns whole batches from a partition.
+func (b *Backend) Read(ctx context.Context, ref store.PartitionRef, offset int64, limit store.ReadLimit) (store.PartitionData, error) {
+	return read(ctx, b, func(tx *sql.Tx) (store.PartitionData, error) {
+		p, err := partition(ctx, tx, ref)
+		if err != nil {
+			return store.PartitionData{}, err
+		}
+		if offset < p.LogStartOffset || offset > p.LogEndOffset {
+			return store.PartitionData{}, errs.New(errs.OffsetOutOfRange, "offset %d is outside the log, which runs from %d to %d", offset, p.LogStartOffset, p.LogEndOffset)
+		}
+		data := store.PartitionData{Watermarks: p.Watermarks}
+		if offset == p.LogEndOffset {
+			return data, nil
+		}
+		// The batch that holds the offset is returned whole; a reader
+		// drops the records below the offset itself.
+		rows, err := tx.QueryContext(ctx, `
+			select first_offset, last_offset, size_bytes, data
+			from batches
+			where stream_id = ? and partition = ? and last_offset >= ?
+			order by first_offset`, p.streamID, ref.Partition, offset)
+		if err != nil {
+			return store.PartitionData{}, wrap(err)
+		}
+		defer closeRows(rows)
+		size := 0
+		for rows.Next() {
+			var first, last, sizeBytes int64
+			var raw []byte
+			if err := rows.Scan(&first, &last, &sizeBytes, &raw); err != nil {
+				return store.PartitionData{}, wrap(err)
+			}
+			// A batch is returned whole or not at all. One that does
+			// not fit is left for the next read, unless it is the first
+			// and the limit asks for it regardless.
+			if size+int(sizeBytes) > limit.MaxBytes && (len(data.Batches) > 0 || !limit.MinOneBatch) {
+				return data, nil
+			}
+			batch, err := storedBatch(raw, first, last)
+			if err != nil {
+				return store.PartitionData{}, err
+			}
+			data.Batches = append(data.Batches, batch)
+			size += int(sizeBytes)
+			if size >= limit.MaxBytes {
+				return data, nil
+			}
+		}
+		return data, wrap(rows.Err())
+	})
+}
+
+// Watermarks returns a partition's watermarks.
+func (b *Backend) Watermarks(ctx context.Context, ref store.PartitionRef) (store.Watermarks, error) {
+	return read(ctx, b, func(tx *sql.Tx) (store.Watermarks, error) {
+		p, err := partition(ctx, tx, ref)
+		return p.Watermarks, err
+	})
+}
+
+// offsetFound is a record that was looked up, if there is one.
+type offsetFound struct {
+	offset int64
+	at     int64
+	found  bool
+}
+
+// OffsetForTimestamp returns the first record at or after a timestamp.
+func (b *Backend) OffsetForTimestamp(ctx context.Context, ref store.PartitionRef, timestamp int64) (int64, int64, bool, error) {
+	found, err := read(ctx, b, func(tx *sql.Tx) (offsetFound, error) {
+		p, err := partition(ctx, tx, ref)
+		if err != nil {
+			return offsetFound{}, err
+		}
+		// Batches do not have to run forward in time, so they are
+		// scanned in offset order for the first that can hold the
+		// record, and each is read for the record itself.
+		rows, err := tx.QueryContext(ctx, `
+			select first_offset, data
+			from batches
+			where stream_id = ? and partition = ? and max_timestamp >= ?
+			order by first_offset`, p.streamID, ref.Partition, timestamp)
+		if err != nil {
+			return offsetFound{}, wrap(err)
+		}
+		defer closeRows(rows)
+		for rows.Next() {
+			var first int64
+			var raw []byte
+			if err := rows.Scan(&first, &raw); err != nil {
+				return offsetFound{}, wrap(err)
+			}
+			records, err := recordsOf(raw, first)
+			if err != nil {
+				return offsetFound{}, err
+			}
+			for _, r := range records {
+				if r.Timestamp >= timestamp {
+					return offsetFound{offset: r.Offset, at: r.Timestamp, found: true}, nil
+				}
+			}
+		}
+		return offsetFound{}, wrap(rows.Err())
+	})
+	return found.offset, found.at, found.found, err
+}
+
+// latestRecord is the first record with a partition's latest timestamp, if
+// the partition has records.
+type latestRecord struct {
+	offset    int64
+	timestamp int64
+	found     bool
+}
+
+// MaxTimestamp returns the first record with the partition's latest
+// timestamp.
+func (b *Backend) MaxTimestamp(ctx context.Context, ref store.PartitionRef) (int64, int64, bool, error) {
+	latest, err := read(ctx, b, func(tx *sql.Tx) (latestRecord, error) {
+		p, err := partition(ctx, tx, ref)
+		if err != nil {
+			return latestRecord{}, err
+		}
+		// The batch with the latest timestamp, the earliest of those
+		// that tie, holds the first record with it.
+		var first, top int64
+		var raw []byte
+		err = tx.QueryRowContext(ctx, `
+			select first_offset, max_timestamp, data
+			from batches
+			where stream_id = ? and partition = ?
+			order by max_timestamp desc, first_offset
+			limit 1`, p.streamID, ref.Partition).Scan(&first, &top, &raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return latestRecord{}, nil
+		}
+		if err != nil {
+			return latestRecord{}, wrap(err)
+		}
+		records, err := recordsOf(raw, first)
+		if err != nil {
+			return latestRecord{}, err
+		}
+		for _, r := range records {
+			if r.Timestamp == top {
+				return latestRecord{offset: r.Offset, timestamp: top, found: true}, nil
+			}
+		}
+		return latestRecord{}, errs.New(errs.Unavailable, "the batch stored at offset %d has no record at its latest timestamp %d", first, top)
+	})
+	return latest.offset, latest.timestamp, latest.found, err
+}
+
+// Truncate removes the records below an offset.
+func (b *Backend) Truncate(ctx context.Context, ref store.PartitionRef, newLogStart int64) (store.Watermarks, error) {
+	return write(ctx, b, func(tx *sql.Tx) (store.Watermarks, error) {
+		p, err := partition(ctx, tx, ref)
+		if err != nil {
+			return store.Watermarks{}, err
+		}
+		if newLogStart < 0 || newLogStart > p.LogEndOffset {
+			return store.Watermarks{}, errs.New(errs.OffsetOutOfRange, "log start offset %d is outside the log, which ends at %d", newLogStart, p.LogEndOffset)
+		}
+		removed, err := deleteBatches(ctx, tx, p.streamID, ref.Partition, `last_offset < ?`, newLogStart)
+		if err != nil {
+			return store.Watermarks{}, err
+		}
+		// The cut may fall inside the first batch after it, which is then
+		// kept from where the log starts, so that no batch holds a record
+		// below it.
+		cut, err := cutBatch(ctx, tx, p.streamID, ref.Partition, newLogStart)
+		if err != nil {
+			return store.Watermarks{}, err
+		}
+		removed += cut
+		// The idempotent producers whose every batch is gone are
+		// forgotten with them.
+		if err := run(ctx, tx, `delete from producers where stream_id = ? and partition = ? and latest_offset < ?`, p.streamID, ref.Partition, newLogStart); err != nil {
+			return store.Watermarks{}, err
+		}
+		start := max(p.LogStartOffset, newLogStart)
+		if err := run(ctx, tx, `
+			update stream_partitions set log_start_offset = ?, size_bytes = size_bytes - ?
+			where stream_id = ? and partition = ?`, start, removed, p.streamID, ref.Partition); err != nil {
+			return store.Watermarks{}, err
+		}
+		return store.Watermarks{LogStartOffset: start, LogEndOffset: p.LogEndOffset, SizeBytes: p.SizeBytes - removed}, nil
+	})
+}
+
+// cutBatch keeps the part of the batch that straddles offset from the offset
+// on, when there is one, and returns how many bytes that took from the log.
+func cutBatch(ctx context.Context, tx *sql.Tx, streamID int64, partition int32, offset int64) (int64, error) {
+	var data []byte
+	var first int64
+	err := tx.QueryRowContext(ctx, `
+		select first_offset, data
+		from batches
+		where stream_id = ? and partition = ? and first_offset < ? and last_offset >= ?`,
+		streamID, partition, offset, offset).Scan(&first, &data)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, nil
+	case err != nil:
+		return 0, wrap(err)
+	}
+	batch, err := record.Parse(data)
+	if err != nil {
+		return 0, errs.Wrap(err, errs.CorruptRecord)
+	}
+	rest, err := batch.From(offset)
+	if err != nil {
+		return 0, errs.Wrap(err, errs.CorruptRecord)
+	}
+	if err := run(ctx, tx, `
+		update batches set first_offset = ?, max_timestamp = ?, size_bytes = ?, data = ?
+		where stream_id = ? and partition = ? and first_offset = ?`,
+		rest.BaseOffset, rest.MaxTimestamp, rest.Size(), rest.Bytes(), streamID, partition, first); err != nil {
+		return 0, err
+	}
+	return int64(batch.Size() - rest.Size()), nil
+}
+
+// Replace swaps a range of batches for others.
+func (b *Backend) Replace(ctx context.Context, ref store.PartitionRef, from, to int64, batches []*record.Batch) error {
+	return update(ctx, b, func(tx *sql.Tx) error {
+		p, err := partition(ctx, tx, ref)
+		if err != nil {
+			return err
+		}
+		if from < p.LogStartOffset || from >= to || to > p.LogEndOffset {
+			return errs.New(errs.InvalidArgument, "range [%d, %d) is not inside the log [%d, %d)", from, to, p.LogStartOffset, p.LogEndOffset)
+		}
+		// A batch that straddles an end of the range cannot be swapped
+		// whole.
+		var straddling int
+		err = tx.QueryRowContext(ctx, `
+			select count(*)
+			from batches
+			where stream_id = ? and partition = ?
+			  and first_offset < ? and last_offset >= ?
+			  and (first_offset < ? or last_offset >= ?)`, p.streamID, ref.Partition, to, from, from, to).Scan(&straddling)
+		if err != nil {
+			return wrap(err)
+		}
+		if straddling > 0 {
+			return errs.New(errs.InvalidArgument, "a batch straddles the range [%d, %d)", from, to)
+		}
+		last := from - 1
+		for _, batch := range batches {
+			if batch.BaseOffset <= last || batch.LastOffset() >= to {
+				return errs.New(errs.InvalidArgument, "the batch at [%d, %d] does not fit in the range [%d, %d) after the batch that ends at %d", batch.BaseOffset, batch.LastOffset(), from, to, last)
+			}
+			last = batch.LastOffset()
+		}
+
+		removed, err := deleteBatches(ctx, tx, p.streamID, ref.Partition, `first_offset >= ? and first_offset < ?`, from, to)
+		if err != nil {
+			return err
+		}
+		var added int64
+		for _, batch := range batches {
+			if err := run(ctx, tx, `
+				insert into batches (stream_id, partition, first_offset, last_offset, max_timestamp, size_bytes, data)
+				values (?, ?, ?, ?, ?, ?, ?)`, p.streamID, ref.Partition, batch.BaseOffset, batch.LastOffset(), batch.MaxTimestamp, batch.Size(), batch.Bytes()); err != nil {
+				return err
+			}
+			added += int64(batch.Size())
+		}
+		// The idempotent producer state of a batch that was replaced is
+		// forgotten with it.
+		if err := run(ctx, tx, `delete from producers where stream_id = ? and partition = ? and latest_offset >= ? and latest_offset < ?`, p.streamID, ref.Partition, from, to); err != nil {
+			return err
+		}
+		start := p.LogStartOffset
+		if from == p.LogStartOffset {
+			start = to
+			if len(batches) > 0 {
+				start = batches[0].BaseOffset
+			}
+		}
+		return run(ctx, tx, `
+			update stream_partitions set log_start_offset = ?, size_bytes = size_bytes + ?
+			where stream_id = ? and partition = ?`, start, added-removed, p.streamID, ref.Partition)
+	})
+}
+
+// deleteBatches deletes the batches of a partition that match where, with
+// the args, and returns their encoded size.
+func deleteBatches(ctx context.Context, tx *sql.Tx, streamID int64, partition int32, where string, args ...any) (int64, error) {
+	from := append([]any{streamID, partition}, args...)
+	var size int64
+	err := tx.QueryRowContext(ctx, `
+		select coalesce(sum(size_bytes), 0)
+		from batches
+		where stream_id = ? and partition = ? and `+where, from...).Scan(&size)
+	if err != nil {
+		return 0, wrap(err)
+	}
+	return size, run(ctx, tx, `delete from batches where stream_id = ? and partition = ? and `+where, from...)
+}

@@ -1,0 +1,259 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/store"
+)
+
+// partitionRow is a partition of a stream as the tables describe it.
+type partitionRow struct {
+	// streamID is the stream's "seq", which the other tables key on.
+	streamID int64
+	store.Watermarks
+}
+
+// rowQuerier is what a transaction and a pool have in common for a query that
+// returns one row.
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// partition finds a partition. It works on a transaction or on a pool.
+func partition(ctx context.Context, q rowQuerier, ref store.PartitionRef) (partitionRow, error) {
+	var row partitionRow
+	var streamID, start, end, size sql.NullInt64
+	err := q.QueryRowContext(ctx, `
+		select s.seq, p.log_start_offset, p.log_end_offset, p.size_bytes
+		from streams s
+		left join stream_partitions p on p.stream_id = s.seq and p.partition = ?
+		where s.name = ?`, ref.Partition, ref.Stream).Scan(&streamID, &start, &end, &size)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return row, errs.New(errs.UnknownStream, "stream %q", ref.Stream)
+	case err != nil:
+		return row, wrap(err)
+	case !start.Valid:
+		return row, errs.New(errs.UnknownPartition, "partition %d of stream %q", ref.Partition, ref.Stream)
+	}
+	return partitionRow{
+		streamID:   streamID.Int64,
+		Watermarks: store.Watermarks{LogStartOffset: start.Int64, LogEndOffset: end.Int64, SizeBytes: size.Int64},
+	}, nil
+}
+
+// streamID finds a stream's "seq", or reports that there is no such stream.
+func streamID(ctx context.Context, q rowQuerier, name string) (int64, error) {
+	var seq int64
+	err := q.QueryRowContext(ctx, `select seq from streams where name = ?`, name).Scan(&seq)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, errs.New(errs.UnknownStream, "stream %q", name)
+	case err != nil:
+		return 0, wrap(err)
+	}
+	return seq, nil
+}
+
+const streamColumns = `id, name, partitions, created_at`
+
+// scanStream reads a stream from a row. A row with nothing in it fails with
+// errs.UnknownStream, without saying which stream.
+func scanStream(row interface{ Scan(dest ...any) error }) (store.Stream, error) {
+	var id []byte
+	var name string
+	var partitions int32
+	var createdAt int64
+	err := row.Scan(&id, &name, &partitions, &createdAt)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return store.Stream{}, errs.Bare(errs.UnknownStream)
+	case err != nil:
+		return store.Stream{}, wrap(err)
+	case len(id) != len(store.StreamID{}):
+		return store.Stream{}, errs.New(errs.Unavailable, "stream %q has an ID of %d bytes, not %d", name, len(id), len(store.StreamID{}))
+	}
+	stream := store.Stream{Name: name, Partitions: partitions, CreatedAt: time.UnixMilli(createdAt).UTC()}
+	copy(stream.ID[:], id)
+	return stream, nil
+}
+
+// CreateStream creates a stream.
+func (b *Backend) CreateStream(ctx context.Context, ns store.NewStream) (store.Stream, error) {
+	if ns.Partitions <= 0 {
+		return store.Stream{}, errs.New(errs.InvalidPartitionCount, "%d partitions", ns.Partitions)
+	}
+	// The column keeps whole milliseconds, so the time is cut to them: a
+	// stream read back then has the time it was created with.
+	createdAt := time.Now().UTC().Truncate(time.Millisecond)
+	stream := store.Stream{ID: store.NewStreamID(), Name: ns.Name, Partitions: ns.Partitions, CreatedAt: createdAt}
+
+	err := update(ctx, b, func(tx *sql.Tx) error {
+		// A stream of the same name is left alone, and the insert
+		// changes nothing.
+		inserted, err := tx.ExecContext(ctx, `
+			insert into streams (id, name, partitions, created_at)
+			values (?, ?, ?, ?)
+			on conflict (name) do nothing`, stream.ID[:], ns.Name, ns.Partitions, createdAt.UnixMilli())
+		if err != nil {
+			return wrap(err)
+		}
+		n, err := inserted.RowsAffected()
+		if err != nil {
+			return wrap(err)
+		}
+		if n == 0 {
+			return errs.New(errs.StreamExists, "stream %q", ns.Name)
+		}
+		// The transaction holds the write lock, so this is the row
+		// just inserted.
+		seq, err := streamID(ctx, tx, ns.Name)
+		if err != nil {
+			return err
+		}
+		for i := int32(0); i < ns.Partitions; i++ {
+			if err := run(ctx, tx, `insert into stream_partitions (stream_id, partition) values (?, ?)`, seq, i); err != nil {
+				return err
+			}
+		}
+		for name, value := range ns.Config {
+			if err := run(ctx, tx, `insert into stream_configs (stream_id, name, value) values (?, ?, ?)`, seq, name, value); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return store.Stream{}, err
+	}
+	return stream, nil
+}
+
+// DeleteStream removes a stream with everything kept for it.
+func (b *Backend) DeleteStream(ctx context.Context, name string) error {
+	return update(ctx, b, func(tx *sql.Tx) error {
+		return exec(ctx, tx, errs.New(errs.UnknownStream, "stream %q", name), `delete from streams where name = ?`, name)
+	})
+}
+
+// GetStream returns a stream.
+func (b *Backend) GetStream(ctx context.Context, name string) (store.Stream, error) {
+	return read(ctx, b, func(tx *sql.Tx) (store.Stream, error) {
+		stream, err := scanStream(tx.QueryRowContext(ctx, `select `+streamColumns+` from streams where name = ?`, name))
+		if errors.Is(err, errs.UnknownStream) {
+			return store.Stream{}, errs.New(errs.UnknownStream, "stream %q", name)
+		}
+		return stream, err
+	})
+}
+
+// GetStreamByID returns the stream with an ID.
+func (b *Backend) GetStreamByID(ctx context.Context, id store.StreamID) (store.Stream, error) {
+	return read(ctx, b, func(tx *sql.Tx) (store.Stream, error) {
+		stream, err := scanStream(tx.QueryRowContext(ctx, `select `+streamColumns+` from streams where id = ?`, id[:]))
+		if errors.Is(err, errs.UnknownStream) {
+			return store.Stream{}, errs.New(errs.UnknownStream, "stream with id %s", id)
+		}
+		return stream, err
+	})
+}
+
+// ListStreams lists streams.
+func (b *Backend) ListStreams(ctx context.Context, names []string) ([]store.Stream, error) {
+	if names == nil {
+		return read(ctx, b, func(tx *sql.Tx) ([]store.Stream, error) {
+			rows, err := tx.QueryContext(ctx, `select `+streamColumns+` from streams order by name`)
+			if err != nil {
+				return nil, wrap(err)
+			}
+			defer closeRows(rows)
+			var streams []store.Stream
+			for rows.Next() {
+				stream, err := scanStream(rows)
+				if err != nil {
+					return nil, err
+				}
+				streams = append(streams, stream)
+			}
+			return streams, wrap(rows.Err())
+		})
+	}
+	// A name asked for twice is answered once, and in the order asked.
+	return read(ctx, b, func(tx *sql.Tx) ([]store.Stream, error) {
+		seen := make(map[string]struct{}, len(names))
+		streams := make([]store.Stream, 0, len(names))
+		for _, name := range names {
+			if _, dup := seen[name]; dup {
+				continue
+			}
+			seen[name] = struct{}{}
+			stream, err := scanStream(tx.QueryRowContext(ctx, `select `+streamColumns+` from streams where name = ?`, name))
+			if errors.Is(err, errs.UnknownStream) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			streams = append(streams, stream)
+		}
+		return streams, nil
+	})
+}
+
+// streamConfig reads the configuration set on a stream, in a transaction.
+func streamConfig(ctx context.Context, tx *sql.Tx, id int64) (map[string]string, error) {
+	rows, err := tx.QueryContext(ctx, `select name, value from stream_configs where stream_id = ? order by name`, id)
+	if err != nil {
+		return nil, wrap(err)
+	}
+	defer closeRows(rows)
+	config := map[string]string{}
+	for rows.Next() {
+		var name, value string
+		if err := rows.Scan(&name, &value); err != nil {
+			return nil, wrap(err)
+		}
+		config[name] = value
+	}
+	return config, wrap(rows.Err())
+}
+
+// GetStreamConfig returns a stream's configuration.
+func (b *Backend) GetStreamConfig(ctx context.Context, name string) (map[string]string, error) {
+	return read(ctx, b, func(tx *sql.Tx) (map[string]string, error) {
+		id, err := streamID(ctx, tx, name)
+		if err != nil {
+			return nil, err
+		}
+		return streamConfig(ctx, tx, id)
+	})
+}
+
+// AlterStreamConfig applies changes to a stream's configuration, and returns
+// the configuration as it is afterwards.
+func (b *Backend) AlterStreamConfig(ctx context.Context, name string, ops []store.ConfigOp) (map[string]string, error) {
+	return write(ctx, b, func(tx *sql.Tx) (map[string]string, error) {
+		id, err := streamID(ctx, tx, name)
+		if err != nil {
+			return nil, err
+		}
+		for _, op := range ops {
+			switch op.Op {
+			case store.ConfigSet:
+				err = run(ctx, tx, `
+					insert into stream_configs (stream_id, name, value) values (?, ?, ?)
+					on conflict (stream_id, name) do update set value = excluded.value`, id, op.Name, op.Value)
+			case store.ConfigDelete:
+				err = run(ctx, tx, `delete from stream_configs where stream_id = ? and name = ?`, id, op.Name)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		return streamConfig(ctx, tx, id)
+	})
+}

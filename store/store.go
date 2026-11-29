@@ -1,0 +1,60 @@
+package store
+
+import "context"
+
+// Store is what a storage backend provides. It is composed of small
+// interfaces so that a caller can depend on only what it uses: the consumer
+// group coordinator, for instance, takes a GroupStore and an OffsetStore and
+// never sees a log.
+type Store interface {
+	StreamStore
+	LogStore
+	GroupStore
+	OffsetStore
+	ProducerStore
+	MetaStore
+
+	// Ping reports whether the backend can serve requests. The broker
+	// calls it before it starts listening.
+	Ping(ctx context.Context) error
+	// Capabilities says which optional interfaces the backend implements.
+	Capabilities() Capabilities
+	// Close releases the backend's resources. A call that is in flight when
+	// Close returns may fail.
+	Close() error
+}
+
+// Capabilities says which optional interfaces a backend implements. The
+// engine reads them before it starts, and refuses a feature that the backend
+// cannot back.
+type Capabilities struct {
+	// Principals is set when the backend implements PrincipalStore.
+	Principals bool
+}
+
+// Optional interfaces that a backend may implement in addition to Store. The
+// engine discovers them by type assertion.
+type (
+	// PrincipalStore holds the credentials users authenticate with.
+	PrincipalStore interface {
+		// UpsertPrincipal stores the credential, replacing the user's
+		// earlier credential for the same mechanism.
+		UpsertPrincipal(ctx context.Context, principal PrincipalCredential) error
+		// DeletePrincipal removes the user's credential for the
+		// mechanism. It fails with errs.UnknownPrincipal if there is
+		// none.
+		DeletePrincipal(ctx context.Context, name, mechanism string) error
+		// GetPrincipal returns the user's credential for the mechanism,
+		// or errs.UnknownPrincipal if there is none.
+		GetPrincipal(ctx context.Context, name, mechanism string) (PrincipalCredential, error)
+		// ListPrincipals returns every credential.
+		ListPrincipals(ctx context.Context) ([]PrincipalCredential, error)
+	}
+)
+
+// AsPrincipalStore returns the backend's PrincipalStore, and whether it has
+// one.
+func AsPrincipalStore(s Store) (PrincipalStore, bool) {
+	p, ok := s.(PrincipalStore)
+	return p, ok
+}
