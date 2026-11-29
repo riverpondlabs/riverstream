@@ -1,0 +1,303 @@
+// Package config loads a broker's configuration.
+//
+// A configuration comes from four places, each overriding what the one
+// before it said: the defaults, a YAML file, the environment, and the
+// command line. The environment and the command line say the same things in
+// the same words, RIVERSTREAM_STORAGE and -storage, so that what a flag
+// does is what a variable does.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+
+	"github.com/riverpondlabs/riverstream"
+	"github.com/riverpondlabs/riverstream/auth"
+	"github.com/riverpondlabs/riverstream/protocol/kafka"
+	"gopkg.in/yaml.v3"
+)
+
+// File is the configuration as a file holds it. A field left out takes its
+// default, which DefaultFile names.
+type File struct {
+	// Storage selects the backend.
+	Storage Storage `yaml:"storage"`
+	// ClusterID identifies the cluster to clients. Empty has the storage
+	// keep the id it made at the first start.
+	ClusterID string `yaml:"cluster_id"`
+	// NodeID is the broker's id in metadata. Nil is 1.
+	NodeID *int32 `yaml:"node_id"`
+	// Engine configures the engine.
+	Engine Engine `yaml:"engine"`
+	// Listeners are where clients reach the broker. None is one Kafka
+	// listener on 127.0.0.1:9092, at -addr or RIVERSTREAM_ADDR where
+	// either says.
+	Listeners []Listener `yaml:"listeners"`
+	// Admin is the operations endpoint.
+	Admin Admin `yaml:"admin"`
+	// Log says what is logged.
+	Log Log `yaml:"log"`
+}
+
+// Storage selects the storage backend.
+type Storage struct {
+	// URL names the backend by its scheme: "sqlite:data/riverstream.db"
+	// keeps a file, and "memory://" keeps everything in memory.
+	URL string `yaml:"url"`
+}
+
+// Engine configures the engine. A field left nil is the engine's default.
+type Engine struct {
+	// DefaultPartitions is how many partitions a topic made without a
+	// number of its own has.
+	DefaultPartitions *int32 `yaml:"default_partitions"`
+	// AutoCreateTopics has a topic nobody made made when a client asks
+	// for it and allows it.
+	AutoCreateTopics *bool `yaml:"auto_create_topics"`
+	// MaxMessageBytes is the largest batch of records a topic takes.
+	MaxMessageBytes *int `yaml:"max_message_bytes"`
+}
+
+// Listener is where clients reach the broker.
+type Listener struct {
+	// Name names the listener. Empty is the protocol's name.
+	Name string `yaml:"name"`
+	// Protocol is what the listener speaks. Empty is kafka, the one
+	// there is.
+	Protocol string `yaml:"protocol"`
+	// Addr is the "host:port" bound, with ":0" for any free port.
+	Addr string `yaml:"addr"`
+	// Advertised is the "host:port" clients are told of, for a broker
+	// reached at another address than it binds.
+	Advertised string `yaml:"advertised"`
+	// TLS has the listener served over TLS.
+	TLS *TLS `yaml:"tls"`
+	// Auth has the listener insist on authentication.
+	Auth *Auth `yaml:"auth"`
+	// MaxConnections is how many connections may be open at once. Zero
+	// is no limit.
+	MaxConnections int `yaml:"max_connections"`
+}
+
+// TLS has a listener served over TLS.
+type TLS struct {
+	// Cert and Key are the certificate chain and the private key, each a
+	// PEM file.
+	Cert string `yaml:"cert"`
+	Key  string `yaml:"key"`
+}
+
+// Auth has a listener insist on authentication.
+type Auth struct {
+	// Mechanisms are the SASL mechanisms offered: PLAIN, SCRAM-SHA-256
+	// and SCRAM-SHA-512. None is every one.
+	Mechanisms []string `yaml:"mechanisms"`
+}
+
+// Admin is the operations endpoint.
+type Admin struct {
+	// Addr is the "host:port" bound. Empty has no endpoint.
+	Addr string `yaml:"addr"`
+}
+
+// Log says what is logged.
+type Log struct {
+	// Level is debug, info, warn or error. Empty is info.
+	Level string `yaml:"level"`
+}
+
+// DefaultFile is the configuration with nothing set: what a broker runs
+// with when no file, variable or flag says otherwise.
+func DefaultFile() File {
+	return File{Storage: Storage{URL: "sqlite:riverstream.db"}}
+}
+
+// Flags are what the command line says. Each is a flag's value, which the
+// environment's variable gives when the flag is absent.
+type Flags struct {
+	// Config is the file to read: -config, RIVERSTREAM_CONFIG. Empty has
+	// riverstream.yaml read when it is there.
+	Config string
+	// Storage is -storage, RIVERSTREAM_STORAGE.
+	Storage string
+	// Addr is -addr, RIVERSTREAM_ADDR: where the Kafka listener binds,
+	// when the file names no listener.
+	Addr string
+	// AdminAddr is -admin-addr, RIVERSTREAM_ADMIN_ADDR.
+	AdminAddr string
+	// ClusterID is -cluster-id, RIVERSTREAM_CLUSTER_ID.
+	ClusterID string
+	// LogLevel is -log-level, RIVERSTREAM_LOG_LEVEL.
+	LogLevel string
+}
+
+// The environment variables that say what the flags do.
+const (
+	EnvConfig    = "RIVERSTREAM_CONFIG"
+	EnvStorage   = "RIVERSTREAM_STORAGE"
+	EnvAddr      = "RIVERSTREAM_ADDR"
+	EnvAdminAddr = "RIVERSTREAM_ADMIN_ADDR"
+	EnvClusterID = "RIVERSTREAM_CLUSTER_ID"
+	EnvLogLevel  = "RIVERSTREAM_LOG_LEVEL"
+)
+
+// DefaultPath is the file read when none is named, when it is there.
+const DefaultPath = "riverstream.yaml"
+
+// Loaded is a configuration as it was worked out.
+type Loaded struct {
+	// File is the configuration, with every override applied.
+	File File
+	// Source is the file it was read from, and "" when none was.
+	Source string
+	// Overridden names what the command line and the environment set,
+	// in the order they were applied: "-addr" or "RIVERSTREAM_ADDR".
+	Overridden []string
+}
+
+// Load works out the configuration from the file, the environment and the
+// command line, in that order. getenv is os.LookupEnv, or anything else in
+// a test. It fails for a file that cannot be read or parsed, and for a
+// field the file names that no configuration has.
+func Load(flags Flags, getenv func(string) (string, bool)) (*Loaded, error) {
+	l := &Loaded{File: DefaultFile()}
+	if path, _ := pick(flags.Config, EnvConfig, getenv); path != "" {
+		if err := l.readFile(path); err != nil {
+			return nil, err
+		}
+	} else if _, err := os.Stat(DefaultPath); err == nil {
+		if err := l.readFile(DefaultPath); err != nil {
+			return nil, err
+		}
+	}
+
+	// What the command line and the environment say: the command line
+	// first, as it is the hand that is on the broker now.
+	for _, o := range []struct {
+		flag, env string
+		apply     func(*File, string)
+	}{
+		{flags.Storage, EnvStorage, func(f *File, v string) { f.Storage.URL = v }},
+		{flags.Addr, EnvAddr, func(f *File, v string) {
+			// The address is of the listener there is when the
+			// file names none.
+			if len(f.Listeners) == 0 {
+				f.Listeners = defaultListeners(v)
+			}
+		}},
+		{flags.AdminAddr, EnvAdminAddr, func(f *File, v string) { f.Admin.Addr = v }},
+		{flags.ClusterID, EnvClusterID, func(f *File, v string) { f.ClusterID = v }},
+		{flags.LogLevel, EnvLogLevel, func(f *File, v string) { f.Log.Level = v }},
+	} {
+		if value, source := pick(o.flag, o.env, getenv); value != "" {
+			o.apply(&l.File, value)
+			l.Overridden = append(l.Overridden, source)
+		}
+	}
+	if len(l.File.Listeners) == 0 {
+		l.File.Listeners = defaultListeners("")
+	}
+	if l.File.Storage.URL == "" {
+		return nil, errors.New("config: the storage names no URL")
+	}
+	return l, nil
+}
+
+// readFile reads the file into the configuration.
+func (l *Loaded) readFile(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("config: reading %s: %w", path, err)
+	}
+	dec := yaml.NewDecoder(strings.NewReader(string(data)))
+	dec.KnownFields(true)
+	if err := dec.Decode(&l.File); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("config: parsing %s: %w", path, err)
+	}
+	l.Source = path
+	return nil
+}
+
+// pick is what the command line says, or the environment when the command
+// line is silent, and where it came from: "-addr" or "RIVERSTREAM_ADDR".
+func pick(flag, env string, getenv func(string) (string, bool)) (string, string) {
+	if flag != "" {
+		return flag, "-" + strings.ToLower(strings.NewReplacer("_", "-").Replace(strings.TrimPrefix(env, "RIVERSTREAM_")))
+	}
+	if value, ok := getenv(env); ok && value != "" {
+		return value, env
+	}
+	return "", ""
+}
+
+// defaultListeners is the one listener a configuration names when none is
+// named, at the address, or the loopback's.
+func defaultListeners(addr string) []Listener {
+	if addr == "" {
+		addr = "127.0.0.1:9092"
+	}
+	return []Listener{{Name: kafka.Name, Protocol: kafka.Name, Addr: addr}}
+}
+
+// Broker is the broker's configuration: what the file, the environment and
+// the command line worked out to. It fails for a value that is no value,
+// such as a log level that is not one.
+func (l *Loaded) Broker() (riverstream.Config, error) {
+	f := l.File
+	cfg := riverstream.DefaultConfig()
+	cfg.Storage.URL = f.Storage.URL
+	cfg.ClusterID = f.ClusterID
+	if f.NodeID != nil {
+		cfg.NodeID = *f.NodeID
+	}
+	if f.Engine.DefaultPartitions != nil {
+		cfg.Engine.DefaultPartitions = *f.Engine.DefaultPartitions
+	}
+	if f.Engine.AutoCreateTopics != nil {
+		cfg.Engine.AutoCreateStreams = *f.Engine.AutoCreateTopics
+	}
+	if f.Engine.MaxMessageBytes != nil {
+		cfg.Engine.MaxMessageBytes = *f.Engine.MaxMessageBytes
+	}
+	cfg.Listeners = nil
+	for _, in := range f.Listeners {
+		out := riverstream.Listener{
+			Name:           in.Name,
+			Protocol:       in.Protocol,
+			Addr:           in.Addr,
+			Advertised:     in.Advertised,
+			MaxConnections: in.MaxConnections,
+		}
+		if in.TLS != nil {
+			out.TLS = &riverstream.TLSConfig{CertFile: in.TLS.Cert, KeyFile: in.TLS.Key}
+		}
+		if in.Auth != nil {
+			out.Auth = &auth.Config{Mechanisms: in.Auth.Mechanisms}
+		}
+		cfg.Listeners = append(cfg.Listeners, out)
+	}
+	cfg.Admin.Addr = f.Admin.Addr
+	level, err := l.Level()
+	if err != nil {
+		return cfg, err
+	}
+	// A caller that has no writer of its own has the logs on stderr.
+	cfg.Logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	return cfg, nil
+}
+
+// Level is the level the configuration asks to log at. It fails for a level
+// that is not one.
+func (l *Loaded) Level() (slog.Level, error) {
+	level := slog.LevelInfo
+	if l.File.Log.Level != "" {
+		if err := level.UnmarshalText([]byte(l.File.Log.Level)); err != nil {
+			return 0, fmt.Errorf("config: the log level %q: %w", l.File.Log.Level, err)
+		}
+	}
+	return level, nil
+}
