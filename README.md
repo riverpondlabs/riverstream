@@ -131,6 +131,17 @@ With `admin.addr` set, the broker serves:
 
 ### Docker
 
+Images for `linux/amd64` and `linux/arm64` are published to
+[GHCR](https://github.com/riverpondlabs/riverstream/pkgs/container/riverstream)
+for every `v*` tag:
+
+```sh
+docker run -p 9092:9092 -p 9100:9100 -v riverstream:/data \
+  ghcr.io/riverpondlabs/riverstream:latest
+```
+
+Or build the image yourself:
+
 ```sh
 docker build -t riverstream .
 docker run -p 9092:9092 -p 9100:9100 -v riverstream:/data riverstream

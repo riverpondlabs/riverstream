@@ -120,6 +120,16 @@ log:
 
 ### Docker
 
+每次推送 `v*` 标签都会把 `linux/amd64` 和 `linux/arm64` 镜像发布到
+[GHCR](https://github.com/riverpondlabs/riverstream/pkgs/container/riverstream)：
+
+```sh
+docker run -p 9092:9092 -p 9100:9100 -v riverstream:/data \
+  ghcr.io/riverpondlabs/riverstream:latest
+```
+
+也可以自己构建：
+
 ```sh
 docker build -t riverstream .
 docker run -p 9092:9092 -p 9100:9100 -v riverstream:/data riverstream
