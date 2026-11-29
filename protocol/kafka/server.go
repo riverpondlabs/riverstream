@@ -145,9 +145,11 @@ func (c *connection) serve(ctx context.Context, frame []byte) (bool, error) {
 		if rt.key == kmsg.ApiVersions {
 			// A client asking for a version the broker does not speak
 			// is told so, in the one version every such client reads.
-			written, bad := c.write(h, c.server.unsupportedVersions())
-			c.server.requested(kmsg.ApiVersions, len(frame), written)
-			return bad == nil, bad
+			answer, bad := c.encode(h, c.server.unsupportedVersions())
+			if bad != nil {
+				return false, bad
+			}
+			return c.answer(kmsg.ApiVersions, len(frame), answer)
 		}
 		return false, fmt.Errorf("%w: %s version %d, where the broker answers %d to %d", errUnsupported, kmsg.NameForKey(key), version, rt.min, rt.max)
 	}
@@ -165,15 +167,19 @@ func (c *connection) serve(ctx context.Context, frame []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	var written int
-	if !r.suppress {
-		if written, err = c.write(h, resp); err != nil {
-			return false, err
-		}
+	if r.suppress {
+		// A producer that asks for no answer gets none, and is told
+		// of as answered with nothing.
+		c.server.requested(rt.key, len(frame), 0)
+		return !r.close, nil
 	}
-	c.server.requested(rt.key, len(frame), written)
+	answer, err := c.encode(h, resp)
+	if err != nil {
+		return false, err
+	}
 	// A request may say to close the connection once it is answered.
-	return !r.close, nil
+	keep, err := c.answer(rt.key, len(frame), answer)
+	return keep && !r.close, err
 }
 
 // connectionOpened, connectionClosed and requested tell the observer, if
@@ -214,19 +220,26 @@ func (s *Server) unsupportedVersions() kmsg.Response {
 	return &kmsg.ApiVersionsResponse{Version: 3, ErrorCode: int16(errUnsupportedVersion), ApiKeys: mine}
 }
 
-// write sends a response, its header and its body at the request's version,
-// and returns how many bytes went out.
-func (c *connection) write(h requestHeader, resp kmsg.Response) (int, error) {
+// encode writes a response as a frame: its header, and its body at the
+// request's version.
+func (c *connection) encode(h requestHeader, resp kmsg.Response) ([]byte, error) {
 	body := resp.AppendTo(nil)
 	if body == nil {
-		return 0, fmt.Errorf("%w: a response did not encode", errMalformed)
+		return nil, fmt.Errorf("%w: a response did not encode", errMalformed)
 	}
 	frame := appendResponseHeader(make([]byte, 0, 5+len(body)), h.correlationID, resp.IsFlexible())
-	frame = append(frame, body...)
+	return append(frame, body...), nil
+}
+
+// answer sends a response frame, and says whether to go on with the
+// connection. The observer is told of the request before the answer goes
+// out, so that a client which has the answer finds it counted.
+func (c *connection) answer(key kmsg.Key, requestBytes int, frame []byte) (bool, error) {
+	c.server.requested(key, requestBytes, len(frame))
 	if err := protocol.WriteFrame(c.conn, frame, c.server.limits); err != nil {
-		return 0, err
+		return false, err
 	}
-	return len(frame), nil
+	return true, nil
 }
 
 // authenticated says whether anyone has authenticated on the connection.

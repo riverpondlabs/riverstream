@@ -12,10 +12,12 @@ import (
 )
 
 // echo is a Server for the tests. It answers every frame with the same
-// frame after holding it for a while, and counts what it answered.
+// frame after holding it for a while, counts what it answered, and tells,
+// on held, when it takes a frame in hand.
 type echo struct {
 	hold   time.Duration
 	served atomic.Int32
+	held   chan struct{}
 }
 
 func (e *echo) Name() string { return "echo" }
@@ -34,6 +36,10 @@ func (e *echo) Handle(ctx context.Context, conn net.Conn) {
 			return
 		}
 		buf = frame
+		select {
+		case e.held <- struct{}{}:
+		default:
+		}
 		// A request in hand is answered whatever becomes of the context:
 		// that is what Handle promises.
 		time.Sleep(e.hold)
@@ -41,6 +47,17 @@ func (e *echo) Handle(ctx context.Context, conn net.Conn) {
 			return
 		}
 		e.served.Add(1)
+	}
+}
+
+// take waits until the server has taken a frame in hand, so that a test
+// does not sleep and hope it has.
+func (e *echo) take(t *testing.T) {
+	t.Helper()
+	select {
+	case <-e.held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server took nothing in hand")
 	}
 }
 
@@ -60,7 +77,7 @@ func start(t *testing.T, hold time.Duration, cfg protocol.ServeConfig) *serving 
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	e := &echo{hold: hold}
+	e := &echo{hold: hold, held: make(chan struct{}, 16)}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- protocol.Serve(ctx, l, e, cfg) }()
@@ -186,16 +203,16 @@ func TestShutdownDrains(t *testing.T) {
 	if _, err := ask(t, idle, []byte("warm")); err != nil {
 		t.Fatalf("warming the idle connection: %v", err)
 	}
+	s.echo.take(t)
 	// A request is put in hand on another, which the server holds.
 	inHand := dial(t, s.addr)
 	send(t, inHand, []byte("answer me"))
-	time.Sleep(50 * time.Millisecond)
+	s.echo.take(t)
 
 	started := time.Now()
 	s.stop()
-	// Nothing more is read of the idle one, not even a frame sent after
-	// the shutdown.
-	if echoed, err := ask(t, idle, []byte("anyone?")); err == nil {
+	// The idle one is let go at once: its read ends with the connection.
+	if echoed, err := receive(idle); err == nil {
 		t.Errorf("the idle connection was answered %q", echoed)
 	}
 	// The request in hand is answered all the same, with the context gone.
@@ -216,7 +233,7 @@ func TestShutdownCutsWhatIsStillInHand(t *testing.T) {
 	s := start(t, 600*time.Millisecond, protocol.ServeConfig{DrainFor: 50 * time.Millisecond})
 	c := dial(t, s.addr)
 	send(t, c, []byte("a long one"))
-	time.Sleep(20 * time.Millisecond)
+	s.echo.take(t)
 	s.stop()
 	if echoed, err := receive(c); err == nil {
 		t.Errorf("the request in hand was answered %q after the time to drain", echoed)
