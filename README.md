@@ -29,15 +29,17 @@ kcat -b 127.0.0.1:9092 -C -t orders -o earliest
   [docs/compatibility.md](docs/compatibility.md).
 - **A library first.** The broker embeds in a test binary and starts on an
   in-memory backend in a few lines.
-- **Small enough to read.** Three layers behind ports — storage, engine,
-  protocol — with dependencies pointing inward only. The reasoning is in
+- **Small enough to read.** Four layers behind ports — domain, storage,
+  engine, protocol — with dependencies pointing inward and the composition
+  root as the only place that knows every adapter. The reasoning is in
   [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Running it
 
 ```
 riverstream serve [-config FILE] [-storage URL] [-addr HOST:PORT]
-                   [-admin-addr HOST:PORT] [-cluster-id ID] [-log-level LEVEL]
+                   [-admin-addr HOST:PORT] [-admin-token TOKEN]
+                   [-cluster-id ID] [-log-level LEVEL]
 ```
 
 Every flag is also an environment variable (`-addr` is `RIVERSTREAM_ADDR`,
@@ -57,6 +59,7 @@ engine:
   max_message_bytes: 1048576
   coordinator:
     empty_group_ttl: 168h     # forget an abandoned group after a week
+    max_rebalance_timeout: 5m # a client cannot make a rebalance wait longer
 listeners:
   - name: clients
     addr: 0.0.0.0:9092
@@ -67,10 +70,12 @@ listeners:
       key: /etc/riverstream/tls.key
     auth:
       mechanisms: [SCRAM-SHA-256, SCRAM-SHA-512]
+    admin_principals: [alice]    # who may manage SCRAM users over the wire
   - name: local                 # plain, and open to anyone on the host
     addr: 127.0.0.1:9093
 admin:
   addr: 127.0.0.1:9100
+  token: change-me             # optional; required on every request when set
 log:
   level: info
 ```
@@ -97,7 +102,15 @@ cluster's id from its first start; a config naming another id is refused.
 
   A user made while the broker serves is let in from then on. Kafka admin
   clients manage SCRAM credentials over the wire as well, through the
-  `AlterUserScramCredentials` and `DescribeUserScramCredentials` APIs.
+  `AlterUserScramCredentials` and `DescribeUserScramCredentials` APIs. On a
+  listener that authenticates, those APIs are open only to the principals
+  named in its `admin_principals`: authentication is not authorization, and a
+  normal client must not be able to make or delete users. A listener with no
+  authentication has no such boundary to enforce.
+- **Operations endpoint**: `admin.token` is required on every `/healthz`,
+  `/stats` and `/metrics` request when set, as a bearer token or
+  `X-Admin-Token`. An endpoint on a non-loopback address without a token is
+  logged as a warning at start.
 
 **There is no authorization.** Anyone a listener lets in can do everything,
 including managing other users' credentials. Bind authenticated listeners to

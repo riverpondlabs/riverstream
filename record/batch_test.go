@@ -168,15 +168,15 @@ func TestBuildAndParseRoundTrip(t *testing.T) {
 func assertSameBatch(t *testing.T, got, want *Batch) {
 	t.Helper()
 	switch {
-	case got.BaseOffset != want.BaseOffset,
-		got.PartitionLeaderEpoch != want.PartitionLeaderEpoch,
-		got.Attributes != want.Attributes,
-		got.LastOffsetDelta != want.LastOffsetDelta,
-		got.FirstTimestamp != want.FirstTimestamp,
-		got.MaxTimestamp != want.MaxTimestamp,
-		got.ProducerID != want.ProducerID,
-		got.ProducerEpoch != want.ProducerEpoch,
-		got.BaseSequence != want.BaseSequence:
+	case got.BaseOffset() != want.BaseOffset(),
+		got.PartitionLeaderEpoch() != want.PartitionLeaderEpoch(),
+		got.Attributes() != want.Attributes(),
+		got.LastOffsetDelta() != want.LastOffsetDelta(),
+		got.FirstTimestamp() != want.FirstTimestamp(),
+		got.MaxTimestamp() != want.MaxTimestamp(),
+		got.ProducerID() != want.ProducerID(),
+		got.ProducerEpoch() != want.ProducerEpoch(),
+		got.BaseSequence() != want.BaseSequence():
 		t.Fatalf("header fields differ\ngot  %+v\nwant %+v", *got, *want)
 	case !bytes.Equal(got.Bytes(), want.Bytes()):
 		t.Fatalf("bytes differ\ngot  %x\nwant %x", got.Bytes(), want.Bytes())
@@ -220,11 +220,11 @@ func TestBuildCarriesProducerAndTimestampType(t *testing.T) {
 	batch := mustBuild(t,
 		NewBuilder().SetProducer(7, 3, 99).SetTimestampType(LogAppendTime).Add(2, 50, nil, []byte("v"), nil),
 		10, 500)
-	if batch.ProducerID != 7 || batch.ProducerEpoch != 3 || batch.BaseSequence != 99 {
-		t.Errorf("producer = %d/%d/%d, want 7/3/99", batch.ProducerID, batch.ProducerEpoch, batch.BaseSequence)
+	if batch.ProducerID() != 7 || batch.ProducerEpoch() != 3 || batch.BaseSequence() != 99 {
+		t.Errorf("producer = %d/%d/%d, want 7/3/99", batch.ProducerID(), batch.ProducerEpoch(), batch.BaseSequence())
 	}
-	if batch.Attributes.TimestampType() != LogAppendTime {
-		t.Errorf("timestamp type = %v, want log append time", batch.Attributes.TimestampType())
+	if batch.Attributes().TimestampType() != LogAppendTime {
+		t.Errorf("timestamp type = %v, want log append time", batch.Attributes().TimestampType())
 	}
 	parsed, err := Parse(batch.Bytes())
 	if err != nil {
@@ -363,11 +363,11 @@ func TestWithLogAppendTime(t *testing.T) {
 	before := bytes.Clone(batch.Bytes())
 
 	stamped := batch.WithLogAppendTime(9000)
-	if stamped.FirstTimestamp != 9000 || stamped.MaxTimestamp != 9000 || stamped.Attributes.TimestampType() != LogAppendTime {
-		t.Errorf("after WithLogAppendTime: timestamps %d..%d, type %v", stamped.FirstTimestamp, stamped.MaxTimestamp, stamped.Attributes.TimestampType())
+	if stamped.FirstTimestamp() != 9000 || stamped.MaxTimestamp() != 9000 || stamped.Attributes().TimestampType() != LogAppendTime {
+		t.Errorf("after WithLogAppendTime: timestamps %d..%d, type %v", stamped.FirstTimestamp(), stamped.MaxTimestamp(), stamped.Attributes().TimestampType())
 	}
 	// The batch it was called on is as it was.
-	if batch.Attributes.TimestampType() != CreateTime || !bytes.Equal(batch.Bytes(), before) {
+	if batch.Attributes().TimestampType() != CreateTime || !bytes.Equal(batch.Bytes(), before) {
 		t.Error("WithLogAppendTime changed the batch it was called on")
 	}
 	recs, err := stamped.Records()
@@ -485,8 +485,8 @@ func TestControlBatchHasNoRecords(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	if !batch.Attributes.Control() || batch.LastOffset() != batch.BaseOffset-1 {
-		t.Errorf("control batch: Control = %t, LastOffset = %d, want true and one below the base offset", batch.Attributes.Control(), batch.LastOffset())
+	if !batch.Attributes().Control() || batch.LastOffset() != batch.BaseOffset()-1 {
+		t.Errorf("control batch: Control = %t, LastOffset = %d, want true and one below the base offset", batch.Attributes().Control(), batch.LastOffset())
 	}
 	recs, err := batch.Records()
 	if err != nil || len(recs) != 0 {
@@ -535,8 +535,8 @@ func TestUnknownCodecIsNotValid(t *testing.T) {
 	// An unknown codec leaves a batch uncompressed rather than failing
 	// the build.
 	batch := mustBuild(t, NewBuilder().SetCompression(5).Add(0, 0, nil, []byte("a"), nil), 0, 0)
-	if batch.Attributes.Codec() != None {
-		t.Errorf("codec = %v, want none", batch.Attributes.Codec())
+	if batch.Attributes().Codec() != None {
+		t.Errorf("codec = %v, want none", batch.Attributes().Codec())
 	}
 }
 

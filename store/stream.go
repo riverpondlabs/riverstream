@@ -10,7 +10,7 @@ import (
 // engine can name a stream without depending on a storage port. These names
 // stay here, as aliases, for callers that knew the storage package first.
 
-// StreamID identifies a domain.
+// StreamID identifies a stream.
 type StreamID = domain.ID
 
 // Stream is a named, partitioned log.
@@ -47,7 +47,7 @@ type StreamStore interface {
 	// DeleteStream removes a stream with everything the backend keeps for
 	// it: its partitions, records, idempotent producer state, and the
 	// positions every consumer group committed to its partitions. It fails
-	// with errors.UnknownStream if there is no such domain.
+	// with errors.UnknownStream if there is no such stream.
 	DeleteStream(ctx context.Context, name string) error
 	// GetStream returns the stream, or errors.UnknownStream.
 	GetStream(ctx context.Context, name string) (Stream, error)
@@ -55,7 +55,7 @@ type StreamStore interface {
 	GetStreamByID(ctx context.Context, id StreamID) (Stream, error)
 	// ListStreams returns the named streams in the order asked for, each
 	// once, leaving out those that do not exist. With no names it returns
-	// every domain.
+	// every stream.
 	ListStreams(ctx context.Context, names []string) ([]Stream, error)
 	// GetStreamConfig returns the configuration entries set on the stream,
 	// and only those: defaults are the engine's business. It fails with

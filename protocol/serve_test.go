@@ -303,3 +303,54 @@ func TestPrepareDoesNotHoldTheListener(t *testing.T) {
 	}
 	close(release)
 }
+
+// panicking is a Server that panics on its first connection and serves the
+// rest, so that a test can see one connection's fault not end the broker.
+type panicking struct {
+	once  atomic.Bool
+	after func()
+}
+
+func (p *panicking) Name() string { return "panicking" }
+
+func (p *panicking) Handle(ctx context.Context, conn net.Conn) {
+	defer conn.Close()
+	if p.once.CompareAndSwap(false, true) {
+		panic("a connection's fault")
+	}
+	if p.after != nil {
+		p.after()
+	}
+}
+
+func TestPanicInAConnectionDoesNotEndTheBroker(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &panicking{}
+	served := make(chan struct{})
+	p.after = func() { close(served) }
+	done := make(chan error, 1)
+	go func() { done <- protocol.Serve(ctx, l, p, protocol.ServeConfig{}) }()
+
+	_ = dial(t, l.Addr().String())
+	second := dial(t, l.Addr().String())
+	select {
+	case <-served:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the broker did not serve a connection after one panicked")
+	}
+	_ = second.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Serve returned %v after a connection panicked", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not return")
+	}
+}

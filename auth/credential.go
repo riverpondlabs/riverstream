@@ -38,7 +38,7 @@ const (
 	MaxIterations     = 16384
 )
 
-// ErrUnsupportedMechanism lives here, since every file speaks of it.
+// errBadCredential reports a credential whose bytes do not read as one.
 var errBadCredential = errors.New("auth: malformed credential")
 
 // clientKeyLabel and serverKeyLabel name the two keys a salted password
@@ -124,8 +124,8 @@ func NewCredentialFromSalted(mechanism string, saltedPassword, salt []byte, iter
 	if len(saltedPassword) != newHash().Size() {
 		return Credential{}, fmt.Errorf("auth: a salted password of %d bytes for %s, whose digest is %d", len(saltedPassword), mechanism, newHash().Size())
 	}
-	if len(salt) == 0 || iterations < 1 {
-		return Credential{}, fmt.Errorf("auth: a %s credential needs a salt and iterations", mechanism)
+	if len(salt) == 0 || iterations < MinIterations || iterations > MaxIterations {
+		return Credential{}, fmt.Errorf("auth: a %s credential needs a salt and %d to %d iterations", mechanism, MinIterations, MaxIterations)
 	}
 	clientKey := mac(newHash, saltedPassword, []byte(clientKeyLabel))
 	return Credential{

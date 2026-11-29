@@ -71,38 +71,73 @@ const (
 // seems to change one, such as Rebased or WithLogAppendTime, returns a new
 // batch instead, so batches are safe to share between goroutines.
 type Batch struct {
-	// BaseOffset is the offset of the batch's first record.
-	BaseOffset int64
-	// PartitionLeaderEpoch is the epoch the producer stamped the batch
+	// baseOffset is the offset of the batch's first record.
+	baseOffset int64
+	// partitionLeaderEpoch is the epoch the producer stamped the batch
 	// with. The log stores it but does not interpret it.
-	PartitionLeaderEpoch int32
-	// Attributes carries the compression codec, the timestamp type and the
+	partitionLeaderEpoch int32
+	// attributes carries the compression codec, the timestamp type and the
 	// transactional and control flags.
-	Attributes Attributes
-	// LastOffsetDelta is the offset of the last record minus BaseOffset,
+	attributes Attributes
+	// lastOffsetDelta is the offset of the last record minus baseOffset,
 	// or -1 for a control batch.
-	LastOffsetDelta int32
-	// FirstTimestamp is the timestamp of the first record in milliseconds
+	lastOffsetDelta int32
+	// firstTimestamp is the timestamp of the first record in milliseconds
 	// since the epoch. For a log append time batch, it is the time the log
 	// appended the batch.
-	FirstTimestamp int64
-	// MaxTimestamp is the largest timestamp of the batch in milliseconds
+	firstTimestamp int64
+	// maxTimestamp is the largest timestamp of the batch in milliseconds
 	// since the epoch.
-	MaxTimestamp int64
-	// ProducerID, ProducerEpoch and BaseSequence give an idempotent
+	maxTimestamp int64
+	// producerID, producerEpoch and baseSequence give an idempotent
 	// producer's place in its sequence of batches. All three are -1 for a
 	// producer that is neither idempotent nor transactional.
-	ProducerID    int64
-	ProducerEpoch int16
-	BaseSequence  int32
-	// RecordCount is how many records the batch holds, as its header says.
-	// It is one more than LastOffsetDelta, which the records are checked
+	producerID    int64
+	producerEpoch int16
+	baseSequence  int32
+	// recordCount is how many records the batch holds, as its header says.
+	// It is one more than lastOffsetDelta, which the records are checked
 	// against as they are decoded.
-	RecordCount int32
+	recordCount int32
 
 	// raw is the encoded batch.
 	raw []byte
 }
+
+// BaseOffset is the offset of the batch's first record.
+func (b *Batch) BaseOffset() int64 { return b.baseOffset }
+
+// PartitionLeaderEpoch is the epoch the producer stamped the batch with.
+func (b *Batch) PartitionLeaderEpoch() int32 { return b.partitionLeaderEpoch }
+
+// Attributes carries the compression codec, the timestamp type and the
+// transactional and control flags.
+func (b *Batch) Attributes() Attributes { return b.attributes }
+
+// LastOffsetDelta is the offset of the last record minus BaseOffset, or -1
+// for a control batch.
+func (b *Batch) LastOffsetDelta() int32 { return b.lastOffsetDelta }
+
+// FirstTimestamp is the timestamp of the first record in milliseconds since
+// the epoch.
+func (b *Batch) FirstTimestamp() int64 { return b.firstTimestamp }
+
+// MaxTimestamp is the largest timestamp of the batch in milliseconds since
+// the epoch.
+func (b *Batch) MaxTimestamp() int64 { return b.maxTimestamp }
+
+// ProducerID is the idempotent producer's id, or -1 when it has none.
+func (b *Batch) ProducerID() int64 { return b.producerID }
+
+// ProducerEpoch is the idempotent producer's epoch, or -1 when it has none.
+func (b *Batch) ProducerEpoch() int16 { return b.producerEpoch }
+
+// BaseSequence is the sequence number of the batch's first record, or -1
+// when it is not an idempotent producer's.
+func (b *Batch) BaseSequence() int32 { return b.baseSequence }
+
+// RecordCount is how many records the batch's header says it holds.
+func (b *Batch) RecordCount() int32 { return b.recordCount }
 
 // Parse parses the one record batch that makes up data. The returned Batch
 // aliases data, so the caller must not modify data afterwards; Clone makes a
@@ -130,16 +165,16 @@ func Parse(data []byte) (*Batch, error) {
 		return nil, fmt.Errorf("%w: the batch stores %#08x and its bytes sum to %#08x", ErrCRCMismatch, stored, computed)
 	}
 	return &Batch{
-		BaseOffset:           int64(binary.BigEndian.Uint64(data[offBaseOffset:])),
-		PartitionLeaderEpoch: int32(binary.BigEndian.Uint32(data[offLeaderEpoch:])),
-		Attributes:           Attributes(int16(binary.BigEndian.Uint16(data[offAttributes:]))),
-		LastOffsetDelta:      int32(binary.BigEndian.Uint32(data[offLastOffsetDelta:])),
-		FirstTimestamp:       int64(binary.BigEndian.Uint64(data[offFirstTimestamp:])),
-		MaxTimestamp:         int64(binary.BigEndian.Uint64(data[offMaxTimestamp:])),
-		ProducerID:           int64(binary.BigEndian.Uint64(data[offProducerID:])),
-		ProducerEpoch:        int16(binary.BigEndian.Uint16(data[offProducerEpoch:])),
-		BaseSequence:         int32(binary.BigEndian.Uint32(data[offBaseSequence:])),
-		RecordCount:          int32(binary.BigEndian.Uint32(data[offRecordCount:])),
+		baseOffset:           int64(binary.BigEndian.Uint64(data[offBaseOffset:])),
+		partitionLeaderEpoch: int32(binary.BigEndian.Uint32(data[offLeaderEpoch:])),
+		attributes:           Attributes(int16(binary.BigEndian.Uint16(data[offAttributes:]))),
+		lastOffsetDelta:      int32(binary.BigEndian.Uint32(data[offLastOffsetDelta:])),
+		firstTimestamp:       int64(binary.BigEndian.Uint64(data[offFirstTimestamp:])),
+		maxTimestamp:         int64(binary.BigEndian.Uint64(data[offMaxTimestamp:])),
+		producerID:           int64(binary.BigEndian.Uint64(data[offProducerID:])),
+		producerEpoch:        int16(binary.BigEndian.Uint16(data[offProducerEpoch:])),
+		baseSequence:         int32(binary.BigEndian.Uint32(data[offBaseSequence:])),
+		recordCount:          int32(binary.BigEndian.Uint32(data[offRecordCount:])),
 		raw:                  data,
 	}, nil
 }
@@ -193,7 +228,7 @@ func (b *Batch) Size() int {
 // marks a position rather than holding records, so its last offset is one
 // below its base offset.
 func (b *Batch) LastOffset() int64 {
-	return b.BaseOffset + int64(b.LastOffsetDelta)
+	return b.baseOffset + int64(b.lastOffsetDelta)
 }
 
 // WithLogAppendTime returns a batch stamped with the time the log appended
@@ -203,27 +238,27 @@ func (b *Batch) LastOffset() int64 {
 // from, are left alone. It returns b itself when it already carries the
 // timestamp.
 func (b *Batch) WithLogAppendTime(ts int64) *Batch {
-	if b.Attributes.TimestampType() == LogAppendTime && b.FirstTimestamp == ts && b.MaxTimestamp == ts {
+	if b.attributes.TimestampType() == LogAppendTime && b.firstTimestamp == ts && b.maxTimestamp == ts {
 		return b
 	}
 	raw := bytes.Clone(b.raw)
-	attrs := b.Attributes.WithTimestampType(LogAppendTime)
+	attrs := b.attributes.WithTimestampType(LogAppendTime)
 	binary.BigEndian.PutUint16(raw[offAttributes:], uint16(attrs))
 	binary.BigEndian.PutUint64(raw[offFirstTimestamp:], uint64(ts))
 	binary.BigEndian.PutUint64(raw[offMaxTimestamp:], uint64(ts))
 	putCRC(raw)
 
 	return &Batch{
-		BaseOffset:           b.BaseOffset,
-		PartitionLeaderEpoch: b.PartitionLeaderEpoch,
-		Attributes:           attrs,
-		LastOffsetDelta:      b.LastOffsetDelta,
-		FirstTimestamp:       ts,
-		MaxTimestamp:         ts,
-		ProducerID:           b.ProducerID,
-		ProducerEpoch:        b.ProducerEpoch,
-		BaseSequence:         b.BaseSequence,
-		RecordCount:          b.RecordCount,
+		baseOffset:           b.baseOffset,
+		partitionLeaderEpoch: b.partitionLeaderEpoch,
+		attributes:           attrs,
+		lastOffsetDelta:      b.lastOffsetDelta,
+		firstTimestamp:       ts,
+		maxTimestamp:         ts,
+		producerID:           b.producerID,
+		producerEpoch:        b.producerEpoch,
+		baseSequence:         b.baseSequence,
+		recordCount:          b.recordCount,
 		raw:                  raw,
 	}
 }
@@ -233,11 +268,11 @@ func (b *Batch) WithLogAppendTime(ts int64) *Batch {
 // differ. The batch it is called on is left alone, and so is the buffer it was
 // parsed from. It returns b itself when the offset is already the batch's.
 func (b *Batch) Rebased(baseOffset int64) *Batch {
-	if b.BaseOffset == baseOffset {
+	if b.baseOffset == baseOffset {
 		return b
 	}
 	rebased := b.Clone()
-	rebased.BaseOffset = baseOffset
+	rebased.baseOffset = baseOffset
 	binary.BigEndian.PutUint64(rebased.raw[offBaseOffset:], uint64(baseOffset))
 	putCRC(rebased.raw)
 	return rebased
@@ -252,25 +287,25 @@ func (b *Batch) Rebased(baseOffset int64) *Batch {
 // A log that is cut inside a batch keeps the rest of it with From, so that
 // no batch of the log holds a record below its start.
 func (b *Batch) From(offset int64) (*Batch, error) {
-	if b.BaseOffset >= offset {
+	if b.baseOffset >= offset {
 		return b, nil
 	}
 	if offset > b.LastOffset() {
-		return nil, corruptf("no record is at or after offset %d in the batch at [%d, %d]", offset, b.BaseOffset, b.LastOffset())
+		return nil, corruptf("no record is at or after offset %d in the batch at [%d, %d]", offset, b.baseOffset, b.LastOffset())
 	}
 	records, err := b.Records()
 	if err != nil {
 		return nil, err
 	}
-	first := offset - b.BaseOffset
+	first := offset - b.baseOffset
 	kept := records[first:]
 	if kept[0].Offset != offset {
-		return nil, corruptf("no record is at offset %d in the batch at [%d, %d]", offset, b.BaseOffset, b.LastOffset())
+		return nil, corruptf("no record is at offset %d in the batch at [%d, %d]", offset, b.baseOffset, b.LastOffset())
 	}
-	builder := NewBuilder().SetCompression(b.Attributes.Codec()).SetTimestampType(b.Attributes.TimestampType())
-	if b.ProducerID >= 0 {
+	builder := NewBuilder().SetCompression(b.attributes.Codec()).SetTimestampType(b.attributes.TimestampType())
+	if b.producerID >= 0 {
 		// The sequence goes on from the first record kept.
-		builder.SetProducer(b.ProducerID, b.ProducerEpoch, b.BaseSequence+int32(first))
+		builder.SetProducer(b.producerID, b.producerEpoch, b.baseSequence+int32(first))
 	}
 	for _, r := range kept {
 		builder.Add(int32(r.Offset-offset), r.Timestamp-kept[0].Timestamp, r.Key, r.Value, r.Headers)
@@ -293,7 +328,7 @@ func (b *Batch) RecordsLimit(limit int) ([]Record, error) {
 	if limit <= 0 {
 		return nil, tooLarge(limit)
 	}
-	body, err := decompress(b.raw[HeaderLen:], b.Attributes.Codec(), limit)
+	body, err := decompress(b.raw[HeaderLen:], b.attributes.Codec(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +352,7 @@ func (b *Batch) KeyOffsets(limit int) ([]Keyed, error) {
 	if limit <= 0 {
 		return nil, tooLarge(limit)
 	}
-	body, err := decompress(b.raw[HeaderLen:], b.Attributes.Codec(), limit)
+	body, err := decompress(b.raw[HeaderLen:], b.attributes.Codec(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -339,8 +374,8 @@ func (b *Batch) KeyOffsets(limit int) ([]Keyed, error) {
 		}
 		out = append(out, Keyed{Offset: r.Offset, Key: r.Key})
 	}
-	if int32(len(out)) != b.RecordCount {
-		return nil, corruptf("%d records, where the header says %d", len(out), b.RecordCount)
+	if int32(len(out)) != b.recordCount {
+		return nil, corruptf("%d records, where the header says %d", len(out), b.recordCount)
 	}
 	return out, nil
 }
@@ -389,10 +424,10 @@ func (b *Batch) decodeRecords(body []byte, limit int) ([]Record, error) {
 		}
 		records = append(records, r)
 	}
-	if int32(len(records)) != b.RecordCount {
-		return nil, corruptf("%d records, where the header says %d", len(records), b.RecordCount)
+	if int32(len(records)) != b.recordCount {
+		return nil, corruptf("%d records, where the header says %d", len(records), b.recordCount)
 	}
-	if len(records) > 0 && !b.Attributes.Control() && records[len(records)-1].Offset != last {
+	if len(records) > 0 && !b.attributes.Control() && records[len(records)-1].Offset != last {
 		return nil, corruptf("the last record is at offset %d, not at the last offset %d of the batch", records[len(records)-1].Offset, last)
 	}
 	return records, nil
@@ -476,14 +511,14 @@ func (b *Batch) decodeRecordBody(p []byte) (Record, error) {
 		return Record{}, corruptf("record has %d bytes more than its length declares", len(p))
 	}
 
-	offset := b.BaseOffset + int64(offsetDelta)
-	if offset < b.BaseOffset {
+	offset := b.baseOffset + int64(offsetDelta)
+	if offset < b.baseOffset {
 		return Record{}, corruptf("record offset overflows")
 	}
-	timestamp := b.FirstTimestamp
-	if b.Attributes.TimestampType() == CreateTime {
+	timestamp := b.firstTimestamp
+	if b.attributes.TimestampType() == CreateTime {
 		timestamp += timestampDelta
-		if (timestampDelta > 0 && timestamp < b.FirstTimestamp) || (timestampDelta < 0 && timestamp > b.FirstTimestamp) {
+		if (timestampDelta > 0 && timestamp < b.firstTimestamp) || (timestampDelta < 0 && timestamp > b.firstTimestamp) {
 			return Record{}, corruptf("record timestamp overflows")
 		}
 	}

@@ -121,7 +121,7 @@ func New(cfg Config) (*Broker, error) {
 	principals := store.CapabilitiesOf(backend).Principals
 	for _, l := range cfg.Listeners {
 		if l.Auth != nil && !principals {
-			return nil, fmt.Errorf("riverstream: listener %q authenticates, and the storage at %s keeps no credentials", l.Name, cfg.Storage.URL)
+			return nil, fmt.Errorf("riverstream: listener %q authenticates, and the storage keeps no credentials", l.Name)
 		}
 	}
 	for _, l := range cfg.Listeners {
@@ -183,7 +183,7 @@ func (b *Broker) bind(l Listener) (*boundListener, error) {
 // protocol reads one of it.
 func (b *Broker) protocolServer(l Listener) (protocol.Server, *tls.Config, error) {
 	factory, ok := b.cfg.protocolFactory(l.Protocol)
-	if !ok {
+	if !ok || factory == nil {
 		return nil, nil, fmt.Errorf("riverstream: listener %q speaks %q, which no protocol serves", l.Name, l.Protocol)
 	}
 	// A caller that keeps count of its own is told; with none, the broker

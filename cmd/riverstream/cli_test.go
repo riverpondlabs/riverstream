@@ -135,18 +135,18 @@ func TestCatCommands(t *testing.T) {
 
 	// Lines go in: each with its key before a tab and its value after.
 	saved := stdin
-	stdin = strings.NewReader("a\t1\nb\n")
+	stdin = strings.NewReader("a\t1\nd\t3\n")
 	t.Cleanup(func() { stdin = saved })
 	mustRun(t, append([]string{"cat", "produce", "lines", "--key-separator", "\t"}, brokerArgs(b)...)...)
 
 	// And come out as they went, partition by partition.
-	if out := mustRun(t, append([]string{"cat", "consume", "lines"}, brokerArgs(b)...)...); out != "b\na\t1\n" {
+	if out := mustRun(t, append([]string{"cat", "consume", "lines"}, brokerArgs(b)...)...); out != "a\t1\nd\t3\n" {
 		t.Errorf("consume wrote %q", out)
 	}
-	if out := mustRun(t, append([]string{"cat", "consume", "lines", "--limit", "1"}, brokerArgs(b)...)...); out != "b\n" {
+	if out := mustRun(t, append([]string{"cat", "consume", "lines", "--limit", "1"}, brokerArgs(b)...)...); out != "a\t1\n" {
 		t.Errorf("consume with a limit wrote %q", out)
 	}
-	if out := mustRun(t, append([]string{"cat", "consume", "lines", "--partition", "1"}, brokerArgs(b)...)...); out != "a\t1\n" {
+	if out := mustRun(t, append([]string{"cat", "consume", "lines", "--partition", "1"}, brokerArgs(b)...)...); out != "d\t3\n" {
 		t.Errorf("consume of partition 1 wrote %q", out)
 	}
 	if out := mustRun(t, append([]string{"cat", "consume", "lines", "--from", "latest"}, brokerArgs(b)...)...); out != "" {

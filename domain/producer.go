@@ -155,7 +155,7 @@ func (c AppendCheck) firstOffset() int64 {
 	if len(c.Stored) == 0 {
 		return c.Next
 	}
-	return c.Stored[0].BaseOffset
+	return c.Stored[0].BaseOffset()
 }
 
 // CheckAppend is the part of Append that every backend shares. It decides
@@ -174,35 +174,35 @@ func CheckAppend(base int64, batches []*record.Batch, load func(producerID int64
 	next := base
 	for i, batch := range batches {
 		bases[i] = next
-		next += int64(batch.LastOffsetDelta) + 1
+		next += int64(batch.LastOffsetDelta()) + 1
 	}
 
 	check := AppendCheck{Next: next, States: map[int64]*ProducerState{}}
 	for i, batch := range batches {
-		if batch.ProducerID < 0 {
+		if batch.ProducerID() < 0 {
 			continue
 		}
-		state, ok := check.States[batch.ProducerID]
+		state, ok := check.States[batch.ProducerID()]
 		if !ok {
 			var err error
-			if state, err = load(batch.ProducerID); err != nil {
+			if state, err = load(batch.ProducerID()); err != nil {
 				return AppendCheck{}, err
 			}
-			check.States[batch.ProducerID] = state
+			check.States[batch.ProducerID()] = state
 		}
-		lastSequence := batch.BaseSequence + batch.LastOffsetDelta
-		decision, duplicate, err := state.CheckSequence(batch.ProducerEpoch, batch.BaseSequence, lastSequence)
+		lastSequence := batch.BaseSequence() + batch.LastOffsetDelta()
+		decision, duplicate, err := state.CheckSequence(batch.ProducerEpoch(), batch.BaseSequence(), lastSequence)
 		if err != nil {
 			return AppendCheck{}, err
 		}
 		if decision == DuplicateSequence {
 			return AppendCheck{Duplicate: &duplicate, Next: base}, nil
 		}
-		state.Advance(batch.ProducerEpoch, RecentBatch{
-			FirstSequence: batch.BaseSequence,
+		state.Advance(batch.ProducerEpoch(), RecentBatch{
+			FirstSequence: batch.BaseSequence(),
 			LastSequence:  lastSequence,
 			BaseOffset:    bases[i],
-			LogEndOffset:  bases[i] + int64(batch.LastOffsetDelta) + 1,
+			LogEndOffset:  bases[i] + int64(batch.LastOffsetDelta()) + 1,
 		})
 	}
 

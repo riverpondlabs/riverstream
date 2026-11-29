@@ -6,11 +6,7 @@
 // own, and is the same whatever protocol carries it.
 package auth
 
-import (
-	"context"
-
-	"github.com/riverpondlabs/riverstream/protocol"
-)
+import "context"
 
 // Authenticator authenticates the clients of a listener. It is safe for
 // concurrent use: every connection gets an exchange of its own.
@@ -53,9 +49,3 @@ func (e *AuthenticationError) Error() string {
 // ErrUnsupportedMechanism reports a mechanism the authenticator does not
 // offer.
 var ErrUnsupportedMechanism = &AuthenticationError{Reason: "Unsupported SASL mechanism"}
-
-// Complete authenticates the session for the principal of an exchange that
-// ended well.
-func Complete(session *protocol.Session, exchange Exchange) {
-	session.Authenticate(exchange.Principal())
-}

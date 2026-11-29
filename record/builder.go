@@ -93,16 +93,16 @@ func (b *Builder) Build(baseOffset int64, baseTimestamp int64) (*Batch, error) {
 		return nil, err
 	}
 	batch := &Batch{
-		BaseOffset:           baseOffset,
-		Attributes:           b.attributes,
-		LastOffsetDelta:      b.pending[len(b.pending)-1].offsetDelta,
-		FirstTimestamp:       baseTimestamp,
-		MaxTimestamp:         baseTimestamp + maxDelta,
-		ProducerID:           b.producerID,
-		ProducerEpoch:        b.producerEpoch,
-		BaseSequence:         b.baseSequence,
-		RecordCount:          int32(len(b.pending)),
-		PartitionLeaderEpoch: -1,
+		baseOffset:           baseOffset,
+		attributes:           b.attributes,
+		lastOffsetDelta:      b.pending[len(b.pending)-1].offsetDelta,
+		firstTimestamp:       baseTimestamp,
+		maxTimestamp:         baseTimestamp + maxDelta,
+		producerID:           b.producerID,
+		producerEpoch:        b.producerEpoch,
+		baseSequence:         b.baseSequence,
+		recordCount:          int32(len(b.pending)),
+		partitionLeaderEpoch: -1,
 		raw:                  raw,
 	}
 	batch.writeHeader()
@@ -113,18 +113,18 @@ func (b *Builder) Build(baseOffset int64, baseTimestamp int64) (*Batch, error) {
 // writeHeader fills the header of the batch's bytes from its fields.
 func (b *Batch) writeHeader() {
 	raw := b.raw
-	binary.BigEndian.PutUint64(raw[offBaseOffset:], uint64(b.BaseOffset))
+	binary.BigEndian.PutUint64(raw[offBaseOffset:], uint64(b.baseOffset))
 	binary.BigEndian.PutUint32(raw[offBatchLength:], uint32(len(raw)-offBatchLength-4))
-	binary.BigEndian.PutUint32(raw[offLeaderEpoch:], uint32(b.PartitionLeaderEpoch))
+	binary.BigEndian.PutUint32(raw[offLeaderEpoch:], uint32(b.partitionLeaderEpoch))
 	raw[offMagic] = magic
-	binary.BigEndian.PutUint16(raw[offAttributes:], uint16(b.Attributes))
-	binary.BigEndian.PutUint32(raw[offLastOffsetDelta:], uint32(b.LastOffsetDelta))
-	binary.BigEndian.PutUint64(raw[offFirstTimestamp:], uint64(b.FirstTimestamp))
-	binary.BigEndian.PutUint64(raw[offMaxTimestamp:], uint64(b.MaxTimestamp))
-	binary.BigEndian.PutUint64(raw[offProducerID:], uint64(b.ProducerID))
-	binary.BigEndian.PutUint16(raw[offProducerEpoch:], uint16(b.ProducerEpoch))
-	binary.BigEndian.PutUint32(raw[offBaseSequence:], uint32(b.BaseSequence))
-	binary.BigEndian.PutUint32(raw[offRecordCount:], uint32(b.RecordCount))
+	binary.BigEndian.PutUint16(raw[offAttributes:], uint16(b.attributes))
+	binary.BigEndian.PutUint32(raw[offLastOffsetDelta:], uint32(b.lastOffsetDelta))
+	binary.BigEndian.PutUint64(raw[offFirstTimestamp:], uint64(b.firstTimestamp))
+	binary.BigEndian.PutUint64(raw[offMaxTimestamp:], uint64(b.maxTimestamp))
+	binary.BigEndian.PutUint64(raw[offProducerID:], uint64(b.producerID))
+	binary.BigEndian.PutUint16(raw[offProducerEpoch:], uint16(b.producerEpoch))
+	binary.BigEndian.PutUint32(raw[offBaseSequence:], uint32(b.baseSequence))
+	binary.BigEndian.PutUint32(raw[offRecordCount:], uint32(b.recordCount))
 	putCRC(raw)
 }
 

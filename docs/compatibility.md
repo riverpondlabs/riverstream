@@ -49,9 +49,11 @@ know.
 - **Topic names, not topic ids, in produce and fetch.** Produce v13 and
   Fetch v13 name topics by id; the broker answers up to v12, so clients send
   names.
-- **No authorization, no quotas.** There are no ACLs (the APIs say
-  `SECURITY_DISABLED`), and any client a listener lets in may do anything,
-  including managing users' SCRAM credentials.
+- **No general authorization, no quotas.** There are no ACLs (the APIs say
+  `SECURITY_DISABLED`), and any client a listener lets in may produce and
+  consume. On a listener that authenticates, the SCRAM credential APIs
+  (KIP-554) are limited to the principals in its `admin_principals`; there is
+  no finer-grained authorization.
 - **Cluster and broker settings are read-only** over the protocol. They come
   from the configuration file.
 - **DeleteRecords** can cut inside a batch: Kafka keeps whole segments, this

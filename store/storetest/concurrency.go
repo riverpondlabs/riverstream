@@ -52,8 +52,8 @@ func testConcurrency(t *testing.T, open func(*testing.T) store.Store) {
 			t.Fatalf("the log holds %d batches, want %d", len(data.Batches), goroutines*each)
 		}
 		for i, b := range data.Batches {
-			if b.BaseOffset != int64(i) || b.LastOffset() != int64(i) {
-				t.Fatalf("batch %d is at offset %d, which leaves a gap or an overlap", i, b.BaseOffset)
+			if b.BaseOffset() != int64(i) || b.LastOffset() != int64(i) {
+				t.Fatalf("batch %d is at offset %d, which leaves a gap or an overlap", i, b.BaseOffset())
 			}
 			if got := firstValue(t, b); got[0] >= goroutines {
 				t.Fatalf("batch %d holds a value from no goroutine: %v", i, got)
@@ -202,8 +202,8 @@ func testConcurrency(t *testing.T, open func(*testing.T) store.Store) {
 					}
 					var last int64 = -1
 					for _, b := range data.Batches {
-						if b.BaseOffset <= last {
-							failures <- fmt.Errorf("a batch at %d follows one that ends at %d", b.BaseOffset, last)
+						if b.BaseOffset() <= last {
+							failures <- fmt.Errorf("a batch at %d follows one that ends at %d", b.BaseOffset(), last)
 							return
 						}
 						last = b.LastOffset()

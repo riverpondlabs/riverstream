@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"math"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/domain"
@@ -113,7 +115,7 @@ func (e *Engine) Fetch(ctx context.Context, req FetchRequest) []FetchedStream {
 	if budget <= 0 {
 		budget = int32(e.cfg.MaxFetchBytes)
 	}
-	budget = min(budget, int32(e.cfg.MaxFetchBytes))
+	budget = min(budget, int32(min(e.cfg.MaxFetchBytes, math.MaxInt32)))
 	deadline := time.Now().Add(min(max(req.MaxWait, 0), e.cfg.MaxFetchWait))
 	// What a round subscribed to is given up when the round is done with
 	// it, so that a partition nobody reads holds no subscription.
@@ -155,46 +157,96 @@ func (e *Engine) isClosed() bool {
 	}
 }
 
+// maxParallelReads bounds how many partitions one fetch round reads at once,
+// so that a request for many partitions does not become a request for many
+// goroutines.
+const maxParallelReads = 8
+
+// fetchJob is one partition a round reads, and where its answer goes.
+type fetchJob struct {
+	i, j   int
+	ref    domain.PartitionRef
+	offset int64
+	read   domain.ReadLimit
+}
+
+// fetchOutcome is what reading one job found.
+type fetchOutcome struct {
+	data       domain.PartitionData
+	err        error
+	watermarks domain.Watermarks
+	hasMarks   bool
+}
+
 // fetchRound reads every partition into out. It reports whether the read is
 // done: a partition could not be read, or the partitions hold as much as the
 // read waits for.
 func (e *Engine) fetchRound(ctx context.Context, req FetchRequest, out []FetchedStream, budget int32) bool {
+	var jobs []fetchJob
+	for i, s := range req.Streams {
+		for j, p := range s.Partitions {
+			jobs = append(jobs, fetchJob{
+				i: i, j: j,
+				ref:    domain.PartitionRef{Stream: s.Name, Partition: p.Partition},
+				offset: p.Offset,
+				read:   domain.ReadLimit{MaxBytes: int(max(p.MaxBytes, 0)), MinOneBatch: true},
+			})
+		}
+	}
+	outcomes := make([]fetchOutcome, len(jobs))
+	var wg sync.WaitGroup
+	room := make(chan struct{}, maxParallelReads)
+	for k, job := range jobs {
+		wg.Add(1)
+		room <- struct{}{}
+		go func(k int, job fetchJob) {
+			defer wg.Done()
+			defer func() { <-room }()
+			outcome := &outcomes[k]
+			outcome.data, outcome.err = e.store.Read(ctx, job.ref, job.offset, job.read)
+			if outcome.err != nil {
+				w, werr := e.store.Watermarks(ctx, job.ref)
+				outcome.watermarks, outcome.hasMarks = w, werr == nil
+			}
+		}(k, job)
+	}
+	wg.Wait()
+
 	var total int
 	// The first batch comes back however much it holds, so that a reader
 	// always makes progress. Every batch after it, of its partition or of
 	// another, comes back only while it fits in what is left of the budget.
 	served := false
 	failed := false
-	for i, s := range req.Streams {
-		for j, p := range s.Partitions {
-			fp := &out[i].Partitions[j]
-			ref := domain.PartitionRef{Stream: s.Name, Partition: p.Partition}
-			data, err := e.store.Read(ctx, ref, p.Offset, domain.ReadLimit{MaxBytes: int(max(p.MaxBytes, 0)), MinOneBatch: true})
-			if err != nil {
-				// A partition that cannot be read at the offset asked
-				// for still has watermarks to give when it is there:
-				// they tell a reader whose offset was out of range
-				// where the log is. One that is not there has none.
-				*fp = FetchedPartition{Partition: p.Partition, Err: err, LogStartOffset: -1, LogEndOffset: -1, LastStableOffset: -1}
-				if w, werr := e.store.Watermarks(ctx, ref); werr == nil {
-					fp.LogStartOffset, fp.LogEndOffset, fp.LastStableOffset = w.LogStartOffset, w.LogEndOffset, w.LogEndOffset
-				}
-				failed = true
-				continue
+	for k, job := range jobs {
+		fp := &out[job.i].Partitions[job.j]
+		outcome := outcomes[k]
+		if outcome.err != nil {
+			// A partition that cannot be read at the offset asked
+			// for still has watermarks to give when it is there:
+			// they tell a reader whose offset was out of range
+			// where the log is. One that is not there has none.
+			*fp = FetchedPartition{Partition: job.ref.Partition, Err: outcome.err, LogStartOffset: -1, LogEndOffset: -1, LastStableOffset: -1}
+			if outcome.hasMarks {
+				w := outcome.watermarks
+				fp.LogStartOffset, fp.LogEndOffset, fp.LastStableOffset = w.LogStartOffset, w.LogEndOffset, w.LogEndOffset
 			}
-			fp.LogStartOffset, fp.LogEndOffset, fp.LastStableOffset = data.LogStartOffset, data.LogEndOffset, data.LogEndOffset
-			// What a round before read is not read again.
-			fp.Batches = fp.Batches[:0]
-			for _, b := range data.Batches {
-				if served && total+b.Size() > int(budget) {
-					// The rest of what was read waits for a read with
-					// more room.
-					break
-				}
-				fp.Batches = append(fp.Batches, b)
-				total += b.Size()
-				served = true
+			failed = true
+			continue
+		}
+		data := outcome.data
+		fp.LogStartOffset, fp.LogEndOffset, fp.LastStableOffset = data.LogStartOffset, data.LogEndOffset, data.LogEndOffset
+		// What a round before read is not read again.
+		fp.Batches = fp.Batches[:0]
+		for _, b := range data.Batches {
+			if served && total+b.Size() > int(budget) {
+				// The rest of what was read waits for a read with
+				// more room.
+				break
 			}
+			fp.Batches = append(fp.Batches, b)
+			total += b.Size()
+			served = true
 		}
 	}
 	// A read with nothing yet waits for records, whatever little it asks

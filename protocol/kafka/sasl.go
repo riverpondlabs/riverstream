@@ -90,7 +90,7 @@ func (c *connection) saslToken(ctx context.Context, token []byte) error {
 func (c *connection) authenticate(ctx context.Context, token []byte) ([]byte, error) {
 	reply, done, err := c.exchange.Step(ctx, token)
 	if done && err == nil {
-		auth.Complete(c.session, c.exchange)
+		c.session.Authenticate(c.exchange.Principal())
 	}
 	if done || err != nil {
 		c.exchange, c.rawSASL = nil, false

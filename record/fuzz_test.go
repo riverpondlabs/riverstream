@@ -39,20 +39,20 @@ func FuzzParse(f *testing.F) {
 			t.Fatalf("Records: %v", err)
 		}
 		for i, r := range records {
-			if r.Offset < batch.BaseOffset {
-				t.Fatalf("record %d is at offset %d, before the batch that starts at %d", i, r.Offset, batch.BaseOffset)
+			if r.Offset < batch.BaseOffset() {
+				t.Fatalf("record %d is at offset %d, before the batch that starts at %d", i, r.Offset, batch.BaseOffset())
 			}
 		}
 		// Rebuilding the records yields a batch that decodes to the
 		// same records again.
 		rebuilt := NewBuilder().
-			SetCompression(batch.Attributes.Codec()).
-			SetTimestampType(batch.Attributes.TimestampType()).
-			SetProducer(batch.ProducerID, batch.ProducerEpoch, batch.BaseSequence)
+			SetCompression(batch.Attributes().Codec()).
+			SetTimestampType(batch.Attributes().TimestampType()).
+			SetProducer(batch.ProducerID(), batch.ProducerEpoch(), batch.BaseSequence())
 		for _, r := range records {
-			rebuilt.Add(int32(r.Offset-batch.BaseOffset), r.Timestamp-batch.FirstTimestamp, r.Key, r.Value, r.Headers)
+			rebuilt.Add(int32(r.Offset-batch.BaseOffset()), r.Timestamp-batch.FirstTimestamp(), r.Key, r.Value, r.Headers)
 		}
-		again, err := rebuilt.Build(batch.BaseOffset, batch.FirstTimestamp)
+		again, err := rebuilt.Build(batch.BaseOffset(), batch.FirstTimestamp())
 		if err != nil {
 			t.Fatalf("rebuilding %d records: %v", len(records), err)
 		}

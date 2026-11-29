@@ -678,3 +678,51 @@ func TestAdminToken(t *testing.T) {
 		})
 	}
 }
+
+// Authentication is not authorization: on a listener that authenticates, the
+// SCRAM credential APIs belong to the principals it names as administrators.
+func TestOnlyAdminPrincipalsManageSCRAM(t *testing.T) {
+	b := newBroker(t, func(cfg *riverstream.Config) {
+		cfg.Listeners[0].Auth = &auth.Config{Mechanisms: []string{auth.Plain}}
+		cfg.Listeners[0].AdminPrincipals = []string{"alice"}
+	})
+	creds, ok := store.AsPrincipalStore(b.Store())
+	if !ok {
+		t.Fatal("the test backend keeps no credentials")
+	}
+	for _, user := range []string{"alice", "bob"} {
+		cred, err := auth.NewCredential(auth.Plain, "password", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := cred.AppendBinary(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := creds.UpsertPrincipal(context.Background(), store.PrincipalCredential{Name: user, Mechanism: auth.Plain, Credential: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	served(t, b, nil)
+
+	as := func(user string) *kafkaclient.Client {
+		c := dial(t, b.KafkaAddr(), nil)
+		if err := c.Authenticate(context.Background(), kafkaclient.Credentials{Mechanism: auth.Plain, User: user, Password: "password"}); err != nil {
+			t.Fatalf("authenticate %s: %v", user, err)
+		}
+		return c
+	}
+	// Alice may read the credentials.
+	if resp := ask[*kmsg.DescribeUserSCRAMCredentialsResponse](context.Background(), t, as("alice"), &kmsg.DescribeUserSCRAMCredentialsRequest{}); resp.ErrorCode != 0 {
+		t.Errorf("the administrator was refused: %d, %v", resp.ErrorCode, resp.ErrorMessage)
+	}
+	// Bob may not, and is told so rather than being silently allowed.
+	if resp := ask[*kmsg.DescribeUserSCRAMCredentialsResponse](context.Background(), t, as("bob"), &kmsg.DescribeUserSCRAMCredentialsRequest{}); resp.ErrorCode != 29 {
+		t.Errorf("a normal client was let at the credentials: %d", resp.ErrorCode)
+	}
+	if resp := ask[*kmsg.AlterUserSCRAMCredentialsResponse](context.Background(), t, as("bob"), &kmsg.AlterUserSCRAMCredentialsRequest{
+		Deletions: []kmsg.AlterUserSCRAMCredentialsRequestDeletion{{Name: "alice", Mechanism: 1}},
+	}); len(resp.Results) != 1 || resp.Results[0].ErrorCode != 29 {
+		t.Errorf("a normal client could change a credential: %+v", resp.Results)
+	}
+}

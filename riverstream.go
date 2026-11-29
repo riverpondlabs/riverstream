@@ -197,7 +197,7 @@ func (c Config) Validate() error {
 		if l.Addr == "" {
 			return fmt.Errorf("riverstream: listener %q names no address", l.Name)
 		}
-		if _, ok := c.protocolFactory(l.Protocol); !ok {
+		if factory, ok := c.protocolFactory(l.Protocol); !ok || factory == nil {
 			return fmt.Errorf("riverstream: listener %q speaks %q, which no protocol serves", l.Name, l.Protocol)
 		}
 		if err := l.validate(); err != nil {
@@ -235,6 +235,14 @@ func (c Config) kafkaFactory(deps ProtocolDeps) (protocol.Server, error) {
 			return nil, fmt.Errorf("riverstream: listener %q: %w", deps.Listener.Name, err)
 		}
 		cfg.Auth = authenticator
+		if deps.Listener.TLS == nil {
+			for _, mechanism := range authenticator.Mechanisms() {
+				if mechanism == auth.Plain {
+					deps.Logger.Warn("a plaintext listener offers PLAIN SASL", "listener", deps.Listener.Name)
+					break
+				}
+			}
+		}
 	}
 	server, err := kafka.New(cfg, deps.Engine)
 	if err != nil {
@@ -258,14 +266,22 @@ func (c Config) openStorage() (store.Store, error) {
 		backend, err = DefaultRegistry().Open(ctx, c.Storage.URL)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("riverstream: the storage at %s: %w", c.Storage.URL, err)
+		name := c.Storage.URL
+		if name == "" {
+			name = "the opened storage"
+		}
+		return nil, fmt.Errorf("riverstream: the storage at %s: %w", name, err)
 	}
 	if backend == nil {
 		return nil, errors.New("riverstream: the storage opener returned no backend")
 	}
 	if err := backend.Ping(ctx); err != nil {
 		_ = backend.Close()
-		return nil, fmt.Errorf("riverstream: the storage at %s cannot be reached: %w", c.Storage.URL, err)
+		name := c.Storage.URL
+		if name == "" {
+			name = "the opened storage"
+		}
+		return nil, fmt.Errorf("riverstream: the storage at %s cannot be reached: %w", name, err)
 	}
 	return backend, nil
 }

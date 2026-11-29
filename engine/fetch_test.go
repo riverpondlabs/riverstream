@@ -51,7 +51,7 @@ func appendRecord(ctx context.Context, e *Engine, stream string, partition int32
 func batchOffsets(p FetchedPartition) []int64 {
 	var out []int64
 	for _, b := range p.Batches {
-		out = append(out, b.BaseOffset)
+		out = append(out, b.BaseOffset())
 	}
 	return out
 }

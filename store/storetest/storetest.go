@@ -102,7 +102,7 @@ func mustAppend(ctx context.Context, t *testing.T, s store.Store, ref store.Part
 func offsets(data store.PartitionData) []int64 {
 	out := make([]int64, len(data.Batches))
 	for i, b := range data.Batches {
-		out[i] = b.BaseOffset
+		out[i] = b.BaseOffset()
 	}
 	return out
 }

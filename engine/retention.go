@@ -46,8 +46,8 @@ func (e *Engine) sweep(ctx context.Context) {
 }
 
 // SweepRetention runs one pass of maintenance over every stream, as
-// RunMaintenance does on every interval. It stops at the first stream it
-// cannot read, after cleaning the streams before it.
+// RunMaintenance does on every interval. A stream it cannot read is logged
+// and left for the next pass; the others are cleaned.
 func (e *Engine) SweepRetention(ctx context.Context) error {
 	streams, err := e.store.ListStreams(ctx, nil)
 	if err != nil {
@@ -138,7 +138,7 @@ func (e *Engine) expireBySize(ctx context.Context, ref domain.PartitionRef, limi
 			break
 		}
 		for _, b := range data.Batches {
-			starts = append(starts, b.BaseOffset)
+			starts = append(starts, b.BaseOffset())
 			sizes = append(sizes, int64(b.Size()))
 			offset = b.LastOffset() + 1
 		}
@@ -210,7 +210,7 @@ func (e *Engine) compact(ctx context.Context, ref domain.PartitionRef) error {
 		batches := data.Batches
 		if last := batches[len(batches)-1]; last.LastOffset()+1 > active {
 			cut := 0
-			for cut < len(batches) && batches[cut].BaseOffset < active {
+			for cut < len(batches) && batches[cut].BaseOffset() < active {
 				cut++
 			}
 			if cut == 0 {
@@ -229,7 +229,7 @@ func (e *Engine) compact(ctx context.Context, ref domain.PartitionRef) error {
 			if err != nil {
 				return err
 			}
-			before += int(b.LastOffset()-b.BaseOffset) + 1
+			before += int(b.LastOffset()-b.BaseOffset()) + 1
 			kept = append(kept, surviving...)
 		}
 		if len(kept) == before {
@@ -275,7 +275,7 @@ func (e *Engine) latestKeys(ctx context.Context, ref domain.PartitionRef, w doma
 			break
 		}
 		for _, b := range data.Batches {
-			active = b.BaseOffset
+			active = b.BaseOffset()
 			keys, err := b.KeyOffsets(e.cfg.MaxDecodedBytes)
 			if err != nil {
 				return nil, 0, decodeError(err)

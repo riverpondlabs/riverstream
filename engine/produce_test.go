@@ -171,8 +171,8 @@ func TestProduceStampsALogAppendTimeStream(t *testing.T) {
 	if stamp < before || stamp > time.Now().UnixMilli() {
 		t.Errorf("the log append time is %d, which is not now", stamp)
 	}
-	if records, fp := read(ctx, t, e, "orders", 0, 0); len(records) != 1 || records[0].Timestamp != stamp || fp.Batches[0].Attributes.TimestampType() != record.LogAppendTime {
-		t.Errorf("the record came back as %+v in a %v batch, want the log append time %d", records, fp.Batches[0].Attributes.TimestampType(), stamp)
+	if records, fp := read(ctx, t, e, "orders", 0, 0); len(records) != 1 || records[0].Timestamp != stamp || fp.Batches[0].Attributes().TimestampType() != record.LogAppendTime {
+		t.Errorf("the record came back as %+v in a %v batch, want the log append time %d", records, fp.Batches[0].Attributes().TimestampType(), stamp)
 	}
 }
 

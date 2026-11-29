@@ -8,7 +8,7 @@ import (
 	"github.com/riverpondlabs/riverstream/record"
 )
 
-// PartitionRef names one partition of a domain.
+// PartitionRef names one partition of a stream.
 type PartitionRef = domain.PartitionRef
 
 // Watermarks bound a partition's log.
@@ -27,7 +27,7 @@ type PartitionData = domain.PartitionData
 // told.
 type PartitionWatermark = domain.PartitionWatermark
 
-// LogStore holds the records of a domain.
+// LogStore holds the records of a stream.
 type LogStore interface {
 	// Append appends batches to the partition and assigns their offsets:
 	// the first record of the first batch gets the partition's log end

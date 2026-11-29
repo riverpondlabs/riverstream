@@ -230,13 +230,14 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 			Coordinator:       Coordinator{EmptyGroupTTL: ptrTo(30 * time.Minute), MaxRebalanceTimeout: ptrTo(2 * time.Minute)},
 		},
 		Listeners: []Listener{{
-			Name:           "every-field",
-			Protocol:       "kafka",
-			Addr:           "127.0.0.1:19999",
-			Advertised:     "every-field:19999",
-			MaxConnections: 77,
-			TLS:            &TLS{Cert: "/tmp/every-field.crt", Key: "/tmp/every-field.key"},
-			Auth:           &Auth{Mechanisms: []string{"PLAIN"}},
+			Name:            "every-field",
+			Protocol:        "kafka",
+			Addr:            "127.0.0.1:19999",
+			Advertised:      "every-field:19999",
+			MaxConnections:  77,
+			TLS:             &TLS{Cert: "/tmp/every-field.crt", Key: "/tmp/every-field.key"},
+			Auth:            &Auth{Mechanisms: []string{"PLAIN"}},
+			AdminPrincipals: []string{"alice"},
 		}},
 		Admin: Admin{Addr: "127.0.0.1:19998", Token: "every-field-token"},
 		Log:   Log{Level: "debug"},
@@ -279,6 +280,9 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 	}
 	if l.Auth == nil || len(l.Auth.Mechanisms) != 1 || l.Auth.Mechanisms[0] != "PLAIN" {
 		t.Errorf("the listener's auth is %+v", l.Auth)
+	}
+	if len(l.AdminPrincipals) != 1 || l.AdminPrincipals[0] != "alice" {
+		t.Errorf("the listener's admin principals are %+v", l.AdminPrincipals)
 	}
 	if level := loaded.File.Log.Level; level != "debug" {
 		t.Errorf("the log level is %q, want debug", level)
@@ -426,3 +430,19 @@ func TestEveryConfigFieldComesFromTheFile(t *testing.T) {
 
 // ptrTo returns a pointer to v.
 func ptrTo[T any](v T) *T { return &v }
+
+// Broker 0 is a broker id like any other: a file that names it gets it,
+// rather than the default 1.
+func TestNodeIDZero(t *testing.T) {
+	l, err := Load(withFile(t, "node_id: 0\n"), env{}.lookup)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	cfg, err := l.Broker()
+	if err != nil {
+		t.Fatalf("Broker: %v", err)
+	}
+	if cfg.NodeID == nil || *cfg.NodeID != 0 {
+		t.Errorf("NodeID = %v, want 0", cfg.NodeID)
+	}
+}

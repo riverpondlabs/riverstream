@@ -44,7 +44,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 
 		// The offsets are assigned to copies: the caller's batches are
 		// as they were.
-		if b1.BaseOffset != 0 || !bytes.Equal(b1.Bytes(), original) {
+		if b1.BaseOffset() != 0 || !bytes.Equal(b1.Bytes(), original) {
 			t.Error("Append moved the caller's batch to the offset it assigned")
 		}
 

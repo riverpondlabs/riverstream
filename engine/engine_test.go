@@ -86,7 +86,7 @@ func read(ctx context.Context, t *testing.T, e *Engine, stream string, partition
 	for _, b := range got.Batches {
 		rs, err := b.Records()
 		if err != nil {
-			t.Fatalf("records of the batch at %d: %v", b.BaseOffset, err)
+			t.Fatalf("records of the batch at %d: %v", b.BaseOffset(), err)
 		}
 		records = append(records, rs...)
 	}

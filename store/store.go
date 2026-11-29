@@ -25,8 +25,8 @@ type Store interface {
 }
 
 // Capabilities says which optional interfaces a backend implements. The
-// engine reads them before it starts, and refuses a feature that the backend
-// cannot back.
+// composition root reads it at start and refuses a feature the backend cannot
+// back; CapabilitiesOf derives the same answer from the interfaces.
 type Capabilities struct {
 	// Principals is set when the backend implements PrincipalStore.
 	Principals bool

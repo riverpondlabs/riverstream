@@ -431,3 +431,23 @@ func mustParse(t *testing.T, rawURL string) *url.URL {
 	}
 	return u
 }
+
+// A batch whose stored bytes no longer read is corrupt, not a backend that
+// is merely unavailable.
+func TestCorruptStoredBatch(t *testing.T) {
+	ctx := context.Background()
+	s := openFile(t)
+	if _, err := s.CreateStream(ctx, store.NewStream{Name: "orders", Partitions: 1}); err != nil {
+		t.Fatal(err)
+	}
+	ref := store.PartitionRef{Stream: "orders", Partition: 0}
+	if _, err := s.Append(ctx, ref, []*record.Batch{batch(1, 1)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.writes.Exec(`update batches set data = x'00' where stream_id = (select seq from streams where name = 'orders')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Read(ctx, ref, 0, store.ReadLimit{MaxBytes: 1 << 20}); !stderrors.Is(err, errors.CorruptRecord) {
+		t.Fatalf("Read of a corrupt batch = %v, want a corrupt record", err)
+	}
+}

@@ -408,12 +408,12 @@ func (b *Backend) OffsetForTimestamp(_ context.Context, ref store.PartitionRef, 
 	// Batches do not have to run forward in time, so they are scanned in
 	// offset order for the first that can hold the record.
 	for _, batch := range p.batches {
-		if batch.MaxTimestamp < timestamp {
+		if batch.MaxTimestamp() < timestamp {
 			continue
 		}
 		records, err := batch.Records()
 		if err != nil {
-			return 0, 0, false, errors.Wrapf(err, errors.InvalidRecord, "batch at offset %d", batch.BaseOffset)
+			return 0, 0, false, errors.Wrapf(err, errors.InvalidRecord, "batch at offset %d", batch.BaseOffset())
 		}
 		for _, r := range records {
 			if r.Timestamp >= timestamp {
@@ -437,7 +437,7 @@ func (b *Backend) MaxTimestamp(_ context.Context, ref store.PartitionRef) (int64
 	}
 	var latest *record.Batch
 	for _, batch := range p.batches {
-		if latest == nil || batch.MaxTimestamp > latest.MaxTimestamp {
+		if latest == nil || batch.MaxTimestamp() > latest.MaxTimestamp() {
 			latest = batch
 		}
 	}
@@ -446,15 +446,15 @@ func (b *Backend) MaxTimestamp(_ context.Context, ref store.PartitionRef) (int64
 	}
 	records, err := latest.Records()
 	if err != nil {
-		return 0, 0, false, errors.Wrapf(err, errors.InvalidRecord, "batch at offset %d", latest.BaseOffset)
+		return 0, 0, false, errors.Wrapf(err, errors.InvalidRecord, "batch at offset %d", latest.BaseOffset())
 	}
 	for _, r := range records {
-		if r.Timestamp == latest.MaxTimestamp {
+		if r.Timestamp == latest.MaxTimestamp() {
 			return r.Offset, r.Timestamp, true, nil
 		}
 	}
 	// A batch's header promises a record with its max timestamp.
-	return 0, 0, false, errors.New(errors.InvalidRecord, "batch at offset %d has no record at its max timestamp %d", latest.BaseOffset, latest.MaxTimestamp)
+	return 0, 0, false, errors.New(errors.InvalidRecord, "batch at offset %d has no record at its max timestamp %d", latest.BaseOffset(), latest.MaxTimestamp())
 }
 
 // Truncate removes the records below an offset.
@@ -477,7 +477,7 @@ func (b *Backend) Truncate(_ context.Context, ref store.PartitionRef, newLogStar
 	cut := sort.Search(len(p.batches), func(i int) bool { return p.batches[i].LastOffset() >= newLogStart })
 	kept := p.batches[cut:]
 	var rest *record.Batch
-	if len(kept) > 0 && kept[0].BaseOffset < newLogStart {
+	if len(kept) > 0 && kept[0].BaseOffset() < newLogStart {
 		if rest, err = kept[0].From(newLogStart); err != nil {
 			return store.Watermarks{}, err
 		}
@@ -514,22 +514,22 @@ func (b *Backend) Replace(_ context.Context, ref store.PartitionRef, from, to in
 	}
 	// A batch that straddles an end of the range cannot be swapped whole.
 	for _, batch := range p.batches {
-		first, last := batch.BaseOffset, batch.LastOffset()
+		first, last := batch.BaseOffset(), batch.LastOffset()
 		if first < from && last >= from || first < to && last >= to {
 			return errors.New(errors.InvalidArgument, "the batch at [%d, %d] straddles the range [%d, %d)", first, last, from, to)
 		}
 	}
 	last := from - 1
 	for _, batch := range batches {
-		if batch.BaseOffset <= last || batch.LastOffset() >= to {
-			return errors.New(errors.InvalidArgument, "the batch at [%d, %d] does not fit in the range [%d, %d) after the batch that ends at %d", batch.BaseOffset, batch.LastOffset(), from, to, last)
+		if batch.BaseOffset() <= last || batch.LastOffset() >= to {
+			return errors.New(errors.InvalidArgument, "the batch at [%d, %d] does not fit in the range [%d, %d) after the batch that ends at %d", batch.BaseOffset(), batch.LastOffset(), from, to, last)
 		}
 		last = batch.LastOffset()
 	}
 
 	kept := p.batches[:0:0]
 	for _, batch := range p.batches {
-		if batch.LastOffset() < from || batch.BaseOffset >= to {
+		if batch.LastOffset() < from || batch.BaseOffset() >= to {
 			kept = append(kept, batch)
 		}
 	}
@@ -537,7 +537,7 @@ func (b *Backend) Replace(_ context.Context, ref store.PartitionRef, from, to in
 		// The backend keeps the batch past the call, so it is its own.
 		kept = append(kept, batch.Clone())
 	}
-	slices.SortFunc(kept, func(a, c *record.Batch) int { return cmp.Compare(a.BaseOffset, c.BaseOffset) })
+	slices.SortFunc(kept, func(a, c *record.Batch) int { return cmp.Compare(a.BaseOffset(), c.BaseOffset()) })
 	p.batches = kept
 	p.size = 0
 	for _, batch := range p.batches {
@@ -546,7 +546,7 @@ func (b *Backend) Replace(_ context.Context, ref store.PartitionRef, from, to in
 	if from == p.start {
 		p.start = to
 		if len(batches) > 0 {
-			p.start = batches[0].BaseOffset
+			p.start = batches[0].BaseOffset()
 		}
 	}
 	for id, state := range p.producers {

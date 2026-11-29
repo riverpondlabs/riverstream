@@ -39,10 +39,14 @@ func New(cfg Config, e engineAPI) (*Server, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	groups := e.GroupCoordinator()
+	if groups == nil {
+		return nil, errors.New("kafka: New needs an engine with a consumer group coordinator")
+	}
 	s := &Server{
 		cfg:    cfg,
 		engine: e,
-		groups: e.GroupCoordinator(),
+		groups: groups,
 		log:    cfg.Logger.With("protocol", Name),
 		limits: cfg.frameLimits(cfg.MaxFrameBytes),
 		routes: map[kmsg.Key]*route{},

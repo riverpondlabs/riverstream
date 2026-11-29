@@ -188,17 +188,50 @@ func produceBatch(ctx context.Context, c *kafkaclient.Client, topic string, part
 	return nil
 }
 
-// partitionOf is the partition a key places a record in: the key's bytes
-// summed into the partitions. A record with no key goes to the first.
+// partitionOf is the partition a key places a record in, as Kafka's default
+// partitioner does: the key's murmur2 hash, made positive, modulo the
+// partitions. A record with no key goes to the first.
 func partitionOf(key string, partitions int) int {
 	if key == "" {
 		return 0
 	}
-	var sum uint32
-	for _, b := range []byte(key) {
-		sum = sum*31 + uint32(b)
+	return int((murmur2([]byte(key)) & 0x7fffffff) % uint32(partitions))
+}
+
+// murmur2 is Kafka's variant of Murmur2, the one its Java producer hashes a
+// key with.
+func murmur2(data []byte) uint32 {
+	const (
+		seed uint32 = 0x9747b28c
+		m    uint32 = 0x5bd1e995
+		r           = 24
+	)
+	length := uint32(len(data))
+	h := seed ^ length
+	i := 0
+	for ; i+4 <= len(data); i += 4 {
+		k := uint32(data[i]) | uint32(data[i+1])<<8 | uint32(data[i+2])<<16 | uint32(data[i+3])<<24
+		k *= m
+		k ^= k >> r
+		k *= m
+		h *= m
+		h ^= k
 	}
-	return int(sum % uint32(partitions))
+	switch len(data) - i {
+	case 3:
+		h ^= uint32(data[i+2]) << 16
+		fallthrough
+	case 2:
+		h ^= uint32(data[i+1]) << 8
+		fallthrough
+	case 1:
+		h ^= uint32(data[i])
+		h *= m
+	}
+	h ^= h >> 13
+	h *= m
+	h ^= h >> 15
+	return h
 }
 
 // consumeRecords writes the topic's records out as lines, each the key, a

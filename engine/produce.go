@@ -143,12 +143,12 @@ func (e *Engine) checkBatch(batch *record.Batch, s streamSettings, now time.Time
 		return nil, errors.New(errors.InvalidRecord, "there is no batch")
 	case batch.Size() > s.maxMessageBytes:
 		return nil, errors.New(errors.RecordTooLarge, "a batch of %d bytes, where the stream takes %d", batch.Size(), s.maxMessageBytes)
-	case batch.BaseOffset != 0:
-		return nil, errors.New(errors.InvalidRecord, "its base offset is %d, where a produced batch starts at 0", batch.BaseOffset)
-	case batch.Attributes.Control(), batch.Attributes.Transactional(), batch.Attributes.Reserved():
-		return nil, errors.New(errors.InvalidRecord, "its attributes are %#04x, which mark it as a control or transactional batch, or one of a kind this engine does not know", int16(batch.Attributes))
-	case batch.ProducerID >= 0 && (batch.ProducerEpoch < 0 || batch.BaseSequence < 0):
-		return nil, errors.New(errors.InvalidRecord, "it names producer %d without an epoch and a sequence", batch.ProducerID)
+	case batch.BaseOffset() != 0:
+		return nil, errors.New(errors.InvalidRecord, "its base offset is %d, where a produced batch starts at 0", batch.BaseOffset())
+	case batch.Attributes().Control(), batch.Attributes().Transactional(), batch.Attributes().Reserved():
+		return nil, errors.New(errors.InvalidRecord, "its attributes are %#04x, which mark it as a control or transactional batch, or one of a kind this engine does not know", int16(batch.Attributes()))
+	case batch.ProducerID() >= 0 && (batch.ProducerEpoch() < 0 || batch.BaseSequence() < 0):
+		return nil, errors.New(errors.InvalidRecord, "it names producer %d without an epoch and a sequence", batch.ProducerID())
 	}
 
 	records, err := batch.RecordsLimit(e.cfg.MaxDecodedBytes)
@@ -157,8 +157,8 @@ func (e *Engine) checkBatch(batch *record.Batch, s streamSettings, now time.Time
 	}
 	// The header says how many records there are, and the records have
 	// to agree.
-	if len(records) == 0 || int64(len(records)) != int64(batch.LastOffsetDelta)+1 {
-		return nil, errors.New(errors.InvalidRecord, "%d records, where its last offset delta says %d", len(records), int64(batch.LastOffsetDelta)+1)
+	if len(records) == 0 || int64(len(records)) != int64(batch.LastOffsetDelta())+1 {
+		return nil, errors.New(errors.InvalidRecord, "%d records, where its last offset delta says %d", len(records), int64(batch.LastOffsetDelta())+1)
 	}
 
 	logStamps := s.timestampType == record.LogAppendTime
@@ -205,5 +205,5 @@ func logAppendTime(batch *record.Batch, s streamSettings) int64 {
 	if s.timestampType != record.LogAppendTime {
 		return -1
 	}
-	return batch.MaxTimestamp
+	return batch.MaxTimestamp()
 }

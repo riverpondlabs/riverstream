@@ -26,14 +26,15 @@ kcat -b 127.0.0.1:9092 -C -t orders -o earliest
   实的消费者组再均衡、幂等生产者，以及基于 TLS 的 SASL。详见
   [docs/compatibility.md](docs/compatibility.md)。
 - **首先是一个库。** 可以嵌入测试二进制，几行代码就能在内存后端上启动一个代理。
-- **小到可以通读。** 存储层、引擎层、协议层三层各自位于端口之后，依赖只向内指
-  向。设计理由见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+- **小到可以通读。** 领域层、存储层、引擎层、协议层各自位于端口之后，依赖向内指
+  向，只有组合根知道所有适配器。设计理由见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## 运行
 
 ```
 riverstream serve [-config FILE] [-storage URL] [-addr HOST:PORT]
-                   [-admin-addr HOST:PORT] [-cluster-id ID] [-log-level LEVEL]
+                   [-admin-addr HOST:PORT] [-admin-token TOKEN]
+                   [-cluster-id ID] [-log-level LEVEL]
 ```
 
 每个命令行开关都有对应的环境变量（`-addr` 对应 `RIVERSTREAM_ADDR`，以此类推），
@@ -51,6 +52,7 @@ engine:
   max_message_bytes: 1048576
   coordinator:
     empty_group_ttl: 168h     # 一周后遗忘被弃用的消费者组
+    max_rebalance_timeout: 5m # 客户端不能把再均衡拖得更久
 listeners:
   - name: clients
     addr: 0.0.0.0:9092
@@ -61,10 +63,12 @@ listeners:
       key: /etc/riverstream/tls.key
     auth:
       mechanisms: [SCRAM-SHA-256, SCRAM-SHA-512]
+    admin_principals: [alice]    # 谁可以通过协议管理 SCRAM 用户
   - name: local                 # 明文，且对本机所有人开放
     addr: 127.0.0.1:9093
 admin:
   addr: 127.0.0.1:9100
+  token: change-me             # 可选；设置后每个请求都要带
 log:
   level: info
 ```
@@ -91,10 +95,16 @@ log:
 
   代理运行期间创建的用户即刻生效。Kafka 管理客户端也可以通过
   `AlterUserScramCredentials` 和 `DescribeUserScramCredentials` 接口在线管理
-  SCRAM 凭据。
+  SCRAM 凭据。在开启认证的监听器上，这些接口只对 `admin_principals` 中列出的
+  主体开放：认证不等于授权，普通客户端不能创建或删除用户。未开启认证的监听器
+  没有这条边界。
+- **运维端点**：设置 `admin.token` 后，`/healthz`、`/stats`、`/metrics` 的每个
+  请求都要携带 bearer token 或 `X-Admin-Token`。绑定在非 loopback 地址且没有
+  token 时，启动会记录一条警告。
 
-**没有鉴权（authorization）。** 监听器放行的任何人都能做任何事，包括管理其他用户
-的凭据。请把需要认证的监听器绑定到应当访问它的网络上。
+**协议层没有通用 ACL。** 监听器放行的客户端可以生产和消费；管理 SCRAM 用户的
+接口由 `admin_principals` 限定。需要更细粒度授权的部署仍应把 broker 放在可信
+网络边界内。
 
 ### 运维端点
 

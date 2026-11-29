@@ -17,32 +17,50 @@ protocol/             Server: "speak your protocol on this connection"
 engine/               streaming semantics: produce, fetch, groups, retention
   coordinator/         the consumer group protocol and committed positions
       │
+domain/               the vocabulary: streams, partitions, offsets, and the
+      │               producer state a batch carries. Depends on record alone.
 store/                ports: StreamStore, LogStore, ProducerStore, GroupStore…
   sqlite/  mem/        backends. storetest/ is the suite both must pass
       │
 record/  errors/       the batch format every log is kept in; the error codes
 ```
 
-Dependencies point inward only. `store` and `engine` import no adapter and
-know nothing of Kafka or SQL; `protocol/kafka` is the one package that knows
-what a topic is (the engine calls it a stream) and what an error code is.
+The core points inward: `domain` depends on nothing but `record`; `store`
+and `engine` depend on `domain`, not on an adapter; and neither knows of
+Kafka or SQL. `protocol/kafka` is the one package that knows what a topic is
+(the engine calls it a stream) and what a Kafka error code is.
 
-**The engine is the one caller of a Store.** A protocol that needs what only
-the backend has asks the engine for it: `Principals()` hands out the
-credentials a protocol administers (KIP-554), and `StorageLocation()` says
-where the data is for `DescribeLogDirs`. Neither the protocol nor any other
-caller reaches into the backend for an optional interface of its own, so
-`Capabilities` stays between the engine and the store. The CLI's `user`
-commands are the one exception, and it is a deliberate one: they administer
-the storage directly, as a broker's file tools do, and open no engine.
+The outer edge is deliberately not one direction. The root package is the
+composition root and imports every adapter; `config` is an adapter over the
+root's configuration; and the CLI's `user` commands administer the storage
+directly, as a broker's file tools do, and open no engine. Those are the
+exceptions, and they are stated here rather than hidden behind "inward only".
 
-**A protocol depends on the engine through a narrow interface, declared at
-the consumer.** `protocol/kafka` names `engineAPI` itself, with the methods
-it uses and no more, and `New` takes that rather than `*engine.Engine`. So a
-test hands the server a stand-in, and a second protocol adapter is written
-against the same narrow view without the engine growing a method for it.
-The consumer group coordinator is returned as it is, being a part of the
-engine rather than a backend to swap.
+**Storage is a port, not a global.** `Config.Storage` either names a URL, an
+already-open backend through `Open`, or a registry of schemes. A caller can
+test a broker with its own backend without registering anything in a global.
+
+**Protocols are a registry.** `Config.Protocols` maps a listener's protocol
+name to a factory. Kafka is the built-in one; a second protocol is a factory
+and a listener, not an edit to the root's switchboard.
+
+**The engine is the caller of a Store, but not the only one.** A protocol
+that needs what only the backend has asks the engine for it: `Principals()`
+hands out the credentials a protocol administers (KIP-554), and
+`StorageLocation()` says where the data is for `DescribeLogDirs`. The
+composition root reads `Capabilities`, writes the cluster id and pings the
+storage; the CLI's `user` commands administer the storage directly. Neither
+the protocol nor any other caller reaches into the backend for an optional
+interface of its own.
+
+**A protocol depends on the engine through the roles it uses, declared at
+the consumer.** `protocol/kafka` names `recordAPI`, `streamAPI`, `adminAPI`
+and `engineAPI` itself, with the methods it uses and no more, and `New`
+takes that rather than `*engine.Engine`. The consumer group coordinator is
+returned through `engine.GroupCoordinator`, an interface at the engine's
+edge, so the protocol does not depend on the coordinator's concrete type. A
+test can hand the server a stand-in for a role, and a second protocol
+adapter can be written against the same view.
 
 ## Decisions
 
@@ -50,7 +68,7 @@ engine rather than a backend to swap.
 engine means, not how: `Append` assigns offsets and enforces an idempotent
 producer's sequence in one transaction, `PutGroup` is a compare-and-swap of
 a group's state, `Truncate` moves a log's start. The business rules live
-once, in the engine and in the pure logic `store` shares (such as
+once, in the engine and in the pure logic `domain` shares (such as
 `CheckAppend`), and a backend only has to make each operation atomic. Small
 interfaces, composed: the coordinator takes a `GroupStore` and an
 `OffsetStore` and never sees a log. A new backend is a new package and a
@@ -117,15 +135,21 @@ places.
 
 **Serving is the protocol package's.** `protocol.Serve` accepts, bounds the
 connections, and drains on shutdown: a connection with nothing in hand is
-let go at once, one with a request in hand is given time to answer it, and
-the rest is cut. A `Server` is handed one connection and a context whose end
-says "answer this one and return".
+let go at once, one with a request in hand is given `DrainFor` to answer it,
+and then the server's `Cut` is called and the connection is closed. `Cut` is
+what ends work a handler holds that does not touch its connection, such as a
+fetch waiting on a store. TLS handshakes happen in a connection's own
+goroutine, after it is admitted, so a client that cannot handshake holds up
+no other. A `Server` is handed one connection and a context whose end says
+"answer this one and return".
 
-**Shutdown is a chain, innermost first.** `Broker.Close` stops the servers,
-waits for the connections to be let go, closes the engine (which stops the
-coordinator's timers and answers the requests it holds), and only then
-closes the storage. Nothing writes to a backend after `Close`, and a
-coordinator left on its own finds the groups where the backend kept them.
+**Shutdown is a chain, and it is bounded.** `Broker.Close` stops the
+servers, waits for the connections to be let go, closes the engine (which
+stops the coordinator's timers and answers the requests it holds, including
+long fetches), and only then closes the storage. `Broker.Run` returns the
+first listener failure rather than an unexplained stop. Nothing writes to a
+backend after `Close`, and a coordinator left on its own finds the groups
+where the backend kept them.
 
 **One storage, one cluster.** The backend keeps the cluster id from the
 first start. A config naming another id is refused, so that a data directory

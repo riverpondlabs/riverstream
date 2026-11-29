@@ -34,7 +34,7 @@ func (b *Backend) Append(ctx context.Context, ref store.PartitionRef, batches []
 		for _, batch := range check.Stored {
 			if err := run(ctx, tx, `
 				insert into batches (stream_id, partition, first_offset, last_offset, max_timestamp, size_bytes, data)
-				values (?, ?, ?, ?, ?, ?, ?)`, p.streamID, ref.Partition, batch.BaseOffset, batch.LastOffset(), batch.MaxTimestamp, batch.Size(), batch.Bytes()); err != nil {
+				values (?, ?, ?, ?, ?, ?, ?)`, p.streamID, ref.Partition, batch.BaseOffset(), batch.LastOffset(), batch.MaxTimestamp(), batch.Size(), batch.Bytes()); err != nil {
 				return store.AppendResult{}, err
 			}
 			added += int64(batch.Size())
@@ -70,7 +70,7 @@ func storedBatch(raw []byte, first, last int64) (*record.Batch, error) {
 	if err != nil {
 		return nil, err
 	}
-	if batch.BaseOffset != first || batch.LastOffset() != last {
+	if batch.BaseOffset() != first || batch.LastOffset() != last {
 		return nil, errors.New(errors.CorruptRecord, "the batch stored at offset %d says it ends at %d, where the index says %d", first, batch.LastOffset(), last)
 	}
 	return batch, nil
@@ -378,7 +378,7 @@ func cutBatch(ctx context.Context, tx *sql.Tx, streamID int64, partition int32, 
 	if err := run(ctx, tx, `
 		update batches set first_offset = ?, max_timestamp = ?, size_bytes = ?, data = ?
 		where stream_id = ? and partition = ? and first_offset = ?`,
-		rest.BaseOffset, rest.MaxTimestamp, rest.Size(), rest.Bytes(), streamID, partition, first); err != nil {
+		rest.BaseOffset(), rest.MaxTimestamp(), rest.Size(), rest.Bytes(), streamID, partition, first); err != nil {
 		return 0, err
 	}
 	return int64(batch.Size() - rest.Size()), nil
@@ -411,8 +411,8 @@ func (b *Backend) Replace(ctx context.Context, ref store.PartitionRef, from, to 
 		}
 		last := from - 1
 		for _, batch := range batches {
-			if batch.BaseOffset <= last || batch.LastOffset() >= to {
-				return errors.New(errors.InvalidArgument, "the batch at [%d, %d] does not fit in the range [%d, %d) after the batch that ends at %d", batch.BaseOffset, batch.LastOffset(), from, to, last)
+			if batch.BaseOffset() <= last || batch.LastOffset() >= to {
+				return errors.New(errors.InvalidArgument, "the batch at [%d, %d] does not fit in the range [%d, %d) after the batch that ends at %d", batch.BaseOffset(), batch.LastOffset(), from, to, last)
 			}
 			last = batch.LastOffset()
 		}
@@ -425,7 +425,7 @@ func (b *Backend) Replace(ctx context.Context, ref store.PartitionRef, from, to 
 		for _, batch := range batches {
 			if err := run(ctx, tx, `
 				insert into batches (stream_id, partition, first_offset, last_offset, max_timestamp, size_bytes, data)
-				values (?, ?, ?, ?, ?, ?, ?)`, p.streamID, ref.Partition, batch.BaseOffset, batch.LastOffset(), batch.MaxTimestamp, batch.Size(), batch.Bytes()); err != nil {
+				values (?, ?, ?, ?, ?, ?, ?)`, p.streamID, ref.Partition, batch.BaseOffset(), batch.LastOffset(), batch.MaxTimestamp(), batch.Size(), batch.Bytes()); err != nil {
 				return err
 			}
 			added += int64(batch.Size())
@@ -439,7 +439,7 @@ func (b *Backend) Replace(ctx context.Context, ref store.PartitionRef, from, to 
 		if from == p.LogStartOffset {
 			start = to
 			if len(batches) > 0 {
-				start = batches[0].BaseOffset
+				start = batches[0].BaseOffset()
 			}
 		}
 		return run(ctx, tx, `
