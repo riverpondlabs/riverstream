@@ -13,6 +13,7 @@ with any broker, and takes the newest version it and the broker both speak.
 | Metadata | 0–12 | By name; by topic id from v10; auto-creation when both sides allow |
 | DescribeCluster | 0–2 | One node, which is the controller |
 | DescribeTopicPartitions | 0 | Paged, with the cursor |
+| DescribeLogDirs | 0–4 | One directory, the storage's: the directory of the SQLite file, or `:memory:`; sizes are the bytes of the batches in each log, and the room is the volume's |
 | Produce | 3–12 | Batches as they came; `acks=0` gets no answer; duplicates get their first offsets |
 | Fetch | 4–12 | Long polling; no fetch sessions (every fetch is full; session id 0) |
 | ListOffsets | 0–6 | By position and by timestamp |
@@ -60,10 +61,6 @@ know.
   error, as Kafka does since 2.x.
 - A `DeleteRecords` or `ListOffsets` on a partition that does not exist is
   `UNKNOWN_TOPIC_OR_PARTITION`.
-- **No `DescribeLogDirs`.** Tools that ask a broker how much its logs hold
-  (Redpanda Console's topic sizes) show none; Console also logs a "broker is
-  too old" warning for it, which is what kgo says of any API a broker does
-  not answer.
 - **ApiVersions above version 4** are answered as Kafka answers them
   (KIP-511): an error 35 with the body in version 0, under the one response
   header that is never flexible. kgo, which Redpanda Console and `kaf` are
@@ -93,12 +90,11 @@ know.
 | IBM sarama 1.62, protocol 2.8 and 4.3 | Sync produce, consume by partition, offsets by position and time, `DeleteRecords`, `IncrementalAlterConfig`, `DescribeConfigs`, `ListPartitionReassignments`, idempotent producer, consumer group with range and sticky assignors through a second member joining and a member leaving, committed positions, group delete; SASL PLAIN and SCRAM over plain connections and TLS |
 | The in-repo `internal/kafkaclient`, on kmsg | Every API at its edge versions, the frame header forms, error codes, SASL v0 bare tokens, shutdown draining |
 | franz-go (kgo) 1.22, the client `kaf` and Redpanda Console are built on | Against the built binary: the version 5 to 4 ApiVersions downgrade, idempotent produce with snappy, direct consuming with long polling, list offsets, a consumer group through join, sync, heartbeat, commit and leave, with the session timeout removing a member that vanished |
-| Redpanda Console 3.15 (Docker image) | Cluster overview; topic list, partitions with watermarks, configuration; consumer group list and detail with lag; message browsing (newest, paged, record details with headers); producing a record; the live tail stream; delete records, create topic, delete group |
+| Redpanda Console 3.15 (Docker image) | Cluster overview with storage sizes; topic list with sizes, partitions with watermarks, configuration; consumer group list and detail with lag; message browsing (newest, paged, record details with headers); producing a record; the live tail stream; delete records, create topic, delete group |
 | `kaf`, a franz-go (kgo) command line client | Against the built binary by hand: listing topics and consuming a topic with keys |
 
-Console shows topic sizes as unknown, since `DescribeLogDirs` is not
-answered, and tells security features are disabled, since there are no
-ACLs. Its live tail needs the new messages page
+Console tells security features are disabled, since there are no ACLs. Its
+live tail needs the new messages page
 (`enableNewTopicMessagesPage`): the legacy page, the default in 3.15, keeps
 new messages back until the tail is stopped, which is Console's own issue
 [#2673](https://github.com/redpanda-data/console/issues/2673); the stream
