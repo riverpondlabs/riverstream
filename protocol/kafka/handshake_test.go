@@ -1,0 +1,156 @@
+package kafka_test
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/twmb/franz-go/pkg/kmsg"
+)
+
+// apiVersions is the broker's answer to an ApiVersions request at the
+// version, asked on a client of its own, since an answer may end the
+// connection.
+func apiVersions(t *testing.T, b *testBroker, version int16) *kmsg.ApiVersionsResponse {
+	t.Helper()
+	c := dial(t, b)
+	return ask[*kmsg.ApiVersionsResponse](context.Background(), t, c, &kmsg.ApiVersionsRequest{Version: version})
+}
+
+// versionsOf is the range of versions an ApiVersions answer gives a key.
+func versionsOf(resp *kmsg.ApiVersionsResponse, key kmsg.Key) (first, last int16, ok bool) {
+	for _, k := range resp.ApiKeys {
+		if k.ApiKey == int16(key) {
+			return k.MinVersion, k.MaxVersion, true
+		}
+	}
+	return 0, 0, false
+}
+
+func TestApiVersions(t *testing.T) {
+	b := startBroker(t, nil, nil)
+	// Every version a client may ask in, flexible and not.
+	for _, version := range []int16{0, 1, 2, 3, 4} {
+		resp := apiVersions(t, b, version)
+		if resp.ErrorCode != 0 {
+			t.Fatalf("version %d: error %d", version, resp.ErrorCode)
+		}
+		if !slices.IsSortedFunc(resp.ApiKeys, func(a, b kmsg.ApiVersionsResponseApiKey) int {
+			return int(a.ApiKey) - int(b.ApiKey)
+		}) {
+			t.Errorf("version %d: the keys are not by key", version)
+		}
+		for _, want := range []struct {
+			key      kmsg.Key
+			min, max int16
+		}{
+			{kmsg.ApiVersions, 0, 4},
+			{kmsg.SASLHandshake, 0, 1},
+			{kmsg.Metadata, 0, 12},
+			{kmsg.Produce, 3, 12},
+			{kmsg.Fetch, 4, 12},
+			{kmsg.ListOffsets, 0, 6},
+			{kmsg.JoinGroup, 0, 9},
+			{kmsg.OffsetCommit, 0, 9},
+			{kmsg.OffsetFetch, 0, 9},
+			{kmsg.FindCoordinator, 0, 3},
+			{kmsg.ListGroups, 0, 4},
+		} {
+			first, last, ok := versionsOf(resp, want.key)
+			if !ok || first != want.min || last != want.max {
+				t.Errorf("version %d: %s is %d to %d, want %d to %d", version, kmsg.NameForKey(int16(want.key)), first, last, want.min, want.max)
+			}
+		}
+		// What the broker does not answer, it does not offer: the next
+		// generation of consumer groups, transactions, and what it
+		// speaks too old a client for.
+		for _, key := range []kmsg.Key{kmsg.ConsumerGroupHeartbeat, kmsg.ConsumerGroupDescribe, kmsg.AddPartitionsToTxn, kmsg.TxnOffsetCommit, kmsg.CreatePartitions, kmsg.AlterConfigs, kmsg.OffsetDelete} {
+			if _, _, ok := versionsOf(resp, key); ok {
+				t.Errorf("version %d: offers %s", version, kmsg.NameForKey(int16(key)))
+			}
+		}
+	}
+}
+
+// A version the broker does not speak is answered, in the version every
+// client reads, with the one range of ApiVersions there is; and the
+// connection stays for the client to ask again in it.
+func TestApiVersionsUnsupported(t *testing.T) {
+	b := startBroker(t, nil, nil)
+	c := dial(t, b)
+	resp, err := c.Request(context.Background(), &kmsg.ApiVersionsRequest{Version: 5})
+	if err != nil {
+		t.Fatalf("ApiVersions version 5: %v", err)
+	}
+	versions := resp.(*kmsg.ApiVersionsResponse)
+	if versions.ErrorCode != 35 {
+		t.Fatalf("error %d, want 35", versions.ErrorCode)
+	}
+	if len(versions.ApiKeys) != 1 || versions.ApiKeys[0].ApiKey != int16(kmsg.ApiVersions) || versions.ApiKeys[0].MaxVersion != 4 {
+		t.Errorf("the answer offers %+v, want ApiVersions alone, to version 4", versions.ApiKeys)
+	}
+	if again := ask[*kmsg.ApiVersionsResponse](context.Background(), t, c, &kmsg.ApiVersionsRequest{Version: 4}); again.ErrorCode != 0 {
+		t.Errorf("asking again in version 4: error %d", again.ErrorCode)
+	}
+}
+
+// Any other request in a version the broker does not speak has no answer:
+// the connection is closed, as it is at Kafka.
+func TestUnsupportedVersionCloses(t *testing.T) {
+	b := startBroker(t, nil, nil)
+	c := dial(t, b)
+	if _, err := c.Request(context.Background(), &kmsg.MetadataRequest{Version: 13}); err == nil {
+		t.Fatal("Metadata version 13 was answered")
+	}
+	// The connection is over: the next request does not go through.
+	if _, err := c.Request(context.Background(), &kmsg.ApiVersionsRequest{}); err == nil {
+		t.Fatal("the connection stayed open")
+	}
+	// The broker is not: it answers the next client.
+	if resp := apiVersions(t, b, 0); resp.ErrorCode != 0 {
+		t.Errorf("the broker is not answering: error %d", resp.ErrorCode)
+	}
+}
+
+// A request of a kind the broker does not answer, or one that is not
+// written as the protocol says, has no answer either: the connection is
+// closed.
+func TestUnanswerableCloses(t *testing.T) {
+	cases := []struct {
+		name  string
+		frame []byte
+	}{
+		{"a key the broker does not answer", []byte{0, 123, 0, 0, 0, 0, 0, 1, 0xFF, 0xFF}},
+		{"less than a header", []byte{0, 3}},
+		{"a truncated header", []byte{0, 3, 0, 0, 0, 0}},
+		{"a client id past the frame", []byte{0, 3, 0, 0, 0, 0, 0, 1, 0, 9, 'x'}},
+		{"a body past the frame", []byte{0, 3, 0, 0, 0, 0, 0, 1, 0xFF, 0xFF, 0, 0, 0, 9}},
+		{"a version of the body past the header", []byte{0, 18, 0, 4, 0, 0, 0, 1}}, // ApiVersions v4 written without a compact client id
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := startBroker(t, nil, nil)
+			conn := rawConn(t, b)
+			send(t, conn, c.frame)
+			if frame, ok := receive(t, conn); ok {
+				t.Fatalf("the broker answered % x", frame)
+			}
+		})
+	}
+}
+
+// A frame over the limit is not read: the connection is closed before the
+// bytes of it arrive, so that a stranger cannot have much read.
+func TestFrameOverLimitCloses(t *testing.T) {
+	b := startBroker(t, nil, nil)
+	conn := rawConn(t, b)
+	// A length of 96 MiB and one: under the limit of 100 MiB that holds
+	// once a session has authenticated, and over the 512 KiB that holds
+	// until then.
+	if _, err := conn.Write([]byte{0x06, 0x00, 0x00, 0x01}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if frame, ok := receive(t, conn); ok {
+		t.Fatalf("the broker answered % x", frame)
+	}
+}

@@ -1,0 +1,290 @@
+package kafka
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+
+	"github.com/riverpondlabs/riverstream/auth"
+	"github.com/riverpondlabs/riverstream/engine"
+	"github.com/riverpondlabs/riverstream/protocol"
+	"github.com/twmb/franz-go/pkg/kmsg"
+)
+
+// Server speaks the Kafka protocol over the connections the broker hands it.
+// It is safe for concurrent use: every connection is served on its own.
+type Server struct {
+	cfg    Config
+	engine *engine.Engine
+	log    *slog.Logger
+	// limits bound a connection's frames.
+	limits protocol.FrameLimits
+	routes map[kmsg.Key]*route
+	// apiKeys is the ApiVersions answer, made once from the routes.
+	apiKeys []kmsg.ApiVersionsResponseApiKey
+}
+
+// New returns a server answering requests with the engine.
+func New(cfg Config, e *engine.Engine) (*Server, error) {
+	if e == nil {
+		return nil, errors.New("kafka: New needs an engine")
+	}
+	cfg = cfg.withDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	s := &Server{
+		cfg:    cfg,
+		engine: e,
+		log:    cfg.Logger.With("protocol", Name),
+		limits: cfg.frameLimits(cfg.MaxFrameBytes),
+		routes: map[kmsg.Key]*route{},
+	}
+	s.buildRoutes()
+	s.apiKeys = s.apiVersions()
+	return s, nil
+}
+
+// Config returns the server's configuration, with its defaults filled in.
+func (s *Server) Config() Config {
+	return s.cfg
+}
+
+// Name is the protocol's name.
+func (s *Server) Name() string {
+	return Name
+}
+
+// The reasons a connection is closed on a request, none of which is a fault
+// of the broker's.
+var (
+	errNotAuthenticated = errors.New("kafka: a request came before the connection authenticated")
+	errNoRoute          = errors.New("kafka: a request the broker does not answer")
+	errUnsupported      = errors.New("kafka: a version the broker does not answer")
+)
+
+// connection is one client connection, with what it keeps between requests.
+type connection struct {
+	server  *Server
+	conn    net.Conn
+	session *protocol.Session
+	// exchange is the SASL exchange in progress, if there is one.
+	exchange auth.Exchange
+	// rawSASL says the client is speaking SASL v0: in bare packets, and not
+	// in requests.
+	rawSASL bool
+}
+
+// Handle serves a connection until the client closes it or the context ends.
+// A request in hand when the context ends is answered first: its work is
+// done with a context that does not end with it.
+func (s *Server) Handle(ctx context.Context, netConn net.Conn) {
+	c := &connection{server: s, conn: netConn, session: &protocol.Session{}}
+	defer func() { _ = netConn.Close() }()
+	work := context.WithoutCancel(ctx)
+	buf := make([]byte, 0, protocol.Chunk)
+	for {
+		if ctx.Err() != nil {
+			// The broker is shutting down.
+			return
+		}
+		limits := s.limits
+		// Until the session has authenticated, a frame may not be large,
+		// so that a stranger cannot have much read.
+		if !c.authenticated() {
+			limits.MaxBytes = min(limits.MaxBytes, s.cfg.PreAuthMaxFrameBytes)
+		}
+		frame, err := protocol.ReadFrame(netConn, buf, limits)
+		if err != nil {
+			c.closed(err)
+			return
+		}
+		// The frame's storage is reused for the next one.
+		buf = frame
+		var keep = true
+		if c.rawSASL {
+			// A bare token is answered in place, and the connection
+			// goes on.
+			err = c.saslToken(work, frame)
+		} else {
+			keep, err = c.serve(work, frame)
+		}
+		if err != nil {
+			c.closed(err)
+			return
+		}
+		if !keep {
+			return
+		}
+	}
+}
+
+// serve answers one request, and says whether to go on with the connection.
+// ctx is the connection's: it does not end when the broker shuts down, so
+// that the request in hand is finished.
+func (c *connection) serve(ctx context.Context, frame []byte) (bool, error) {
+	key, version, err := peekHeader(frame)
+	if err != nil {
+		return false, err
+	}
+	rt := c.server.routes[kmsg.Key(key)]
+	if rt == nil {
+		// Kafka closes the connection: there is nothing to answer with.
+		return false, fmt.Errorf("%w: %s (%d)", errNoRoute, kmsg.NameForKey(key), key)
+	}
+	h, body, err := parseHeader(frame, rt.isFlexible(version))
+	if err != nil {
+		return false, err
+	}
+	if !rt.versionOK(version) {
+		if rt.key == kmsg.ApiVersions {
+			// A client asking for a version the broker does not speak
+			// is told so, in the one version every such client reads.
+			return true, c.write(h, c.server.unsupportedVersions())
+		}
+		return false, fmt.Errorf("%w: %s version %d, where the broker answers %d to %d", errUnsupported, kmsg.NameForKey(key), version, rt.min, rt.max)
+	}
+	if !c.admitted(rt.key) {
+		return false, errNotAuthenticated
+	}
+	req := rt.newRequest()
+	req.SetVersion(version)
+	err = req.ReadFrom(body)
+	if err != nil {
+		return false, fmt.Errorf("%w: %s version %d: %v", errMalformed, kmsg.NameForKey(key), version, err)
+	}
+	r := &request{ctx: ctx, conn: c, header: h}
+	resp, err := rt.handle(r, req)
+	if err != nil {
+		return false, err
+	}
+	if !r.suppress {
+		if err := c.write(h, resp); err != nil {
+			return false, err
+		}
+	}
+	// A request may say to close the connection once it is answered.
+	return !r.close, nil
+}
+
+// unsupportedVersions is the answer to an ApiVersions request in a version
+// the broker does not speak: the error, and the one ApiVersions range there
+// is, so that the client knows what it may ask for next.
+//
+// The answer is written in version 3 whatever the version asked in. A
+// client that asked in a version the broker does not know may not read an
+// answer in it, and version 3 is the one such a client reads: it is the
+// newest every client since Kafka 2.4 can be counted on to parse.
+func (s *Server) unsupportedVersions() kmsg.Response {
+	var mine []kmsg.ApiVersionsResponseApiKey
+	for _, k := range s.apiKeys {
+		if k.ApiKey == int16(kmsg.ApiVersions) {
+			mine = append(mine, k)
+		}
+	}
+	return &kmsg.ApiVersionsResponse{Version: 3, ErrorCode: int16(errUnsupportedVersion), ApiKeys: mine}
+}
+
+// write sends a response: its header, and its body at the request's version.
+func (c *connection) write(h requestHeader, resp kmsg.Response) error {
+	body := resp.AppendTo(nil)
+	if body == nil {
+		return fmt.Errorf("%w: a response did not encode", errMalformed)
+	}
+	frame := appendResponseHeader(make([]byte, 0, 5+len(body)), h.correlationID, resp.IsFlexible())
+	frame = append(frame, body...)
+	return protocol.WriteFrame(c.conn, frame, c.server.limits)
+}
+
+// authenticated says whether anyone has authenticated on the connection.
+func (c *connection) authenticated() bool {
+	_, ok := c.session.Principal()
+	return ok
+}
+
+// admitted says whether a request of the kind may be served. A connection
+// that has not authenticated may only ask about the protocol, and
+// authenticate.
+func (c *connection) admitted(key kmsg.Key) bool {
+	if c.authenticated() {
+		return true
+	}
+	if c.server.cfg.Auth == nil || !c.server.cfg.Auth.Enabled() {
+		return true
+	}
+	return key == kmsg.ApiVersions || key == kmsg.SASLHandshake || key == kmsg.SASLAuthenticate
+}
+
+// closed logs why a connection ended, at the level it merits.
+func (c *connection) closed(err error) {
+	switch {
+	case errors.Is(err, io.EOF), errors.Is(err, net.ErrClosed), errors.Is(err, context.Canceled):
+		c.log(slog.LevelDebug, "connection closed", err)
+	case errors.Is(err, errNotAuthenticated):
+		c.log(slog.LevelWarn, "closing a connection that asked before it authenticated", err)
+	case errors.As(err, new(*auth.AuthenticationError)):
+		// The bare form of the exchange has no way to say what went
+		// wrong, and this is it.
+		c.log(slog.LevelWarn, "closing a connection that did not authenticate", err)
+	case errors.Is(err, protocol.ErrFrameTooLarge):
+		c.log(slog.LevelWarn, "closing a connection that sent too large a frame", err)
+	case errors.Is(err, errNoRoute), errors.Is(err, errUnsupported), errors.Is(err, errMalformed):
+		c.log(slog.LevelInfo, "closing a connection that sent what cannot be answered", err)
+	default:
+		var netErr net.Error
+		var opErr *net.OpError
+		switch {
+		case errors.As(err, &netErr) && netErr.Timeout():
+			c.log(slog.LevelDebug, "closing an idle connection", err)
+		case errors.As(err, &opErr):
+			c.log(slog.LevelDebug, "connection lost", err)
+		default:
+			// A request the broker could not serve is its own doing.
+			c.log(slog.LevelError, "connection ended", err)
+		}
+	}
+}
+
+// log says something about the connection.
+func (c *connection) log(level slog.Level, msg string, err error) {
+	if !c.server.log.Enabled(context.Background(), level) {
+		return
+	}
+	attrs := []any{"remote", c.conn.RemoteAddr().String(), "err", err}
+	c.server.log.Log(context.Background(), level, msg, attrs...)
+}
+
+// request is the request a handler is answering, with what it needs to know
+// about where it came from.
+type request struct {
+	ctx    context.Context
+	conn   *connection
+	header requestHeader
+	// suppress says not to answer the request, which a producer may ask
+	// for.
+	suppress bool
+	// close says to close the connection once the request is answered.
+	close bool
+}
+
+// ClientID is what the client calls itself, which may be nothing.
+func (r *request) ClientID() string {
+	if r.header.clientID == nil {
+		return ""
+	}
+	return *r.header.clientID
+}
+
+// ClientHost is where the client is, as the connection sees it.
+func (r *request) ClientHost() string {
+	return r.conn.conn.RemoteAddr().String()
+}
+
+// Principal is who authenticated on the connection, if anyone did.
+func (r *request) Principal() string {
+	principal, _ := r.conn.session.Principal()
+	return principal
+}
