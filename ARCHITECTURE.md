@@ -100,4 +100,6 @@ and says nothing by default at info about ordinary life.
   version (2.8) and its newest (4.3): produce, consume, idempotent
   producers, admin operations, consumer groups through a rebalance, and
   SASL over TLS with an independent SCRAM client. The full franz-go module
-  is not a dependency; only the standalone `pkg/kmsg` codec is.
+  is not a dependency; only the standalone `pkg/kmsg` codec is. kgo (which
+  `kaf` and Redpanda Console are built on) is tried by hand against the
+  built binary, outside the module; `docs/compatibility.md` has what ran.
