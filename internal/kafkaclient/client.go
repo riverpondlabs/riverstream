@@ -185,22 +185,21 @@ func (c *Client) readAnswer(req kmsg.Request, id int32) (kmsg.Response, error) {
 	resp := req.ResponseKind()
 	resp.SetVersion(req.GetVersion())
 	body := frame[4:]
-	if resp.IsFlexible() {
-		// The response header ends with an empty tag section.
+	if resp.IsFlexible() && req.Key() != int16(kmsg.ApiVersions) {
+		// The response header ends with an empty tag section. ApiVersions
+		// is the exception: its response header is never flexible
+		// (KIP-511), so that a client which asked in a version the broker
+		// does not know can still read the answer's head.
 		body = body[1:]
 	}
+	if req.Key() == int16(kmsg.ApiVersions) && len(body) >= 2 && int16(binary.BigEndian.Uint16(body)) == 35 {
+		// An answer to a version the broker does not speak comes with its
+		// body written in version 0, whatever the version asked in, and
+		// names the version to ask in instead.
+		resp.SetVersion(0)
+	}
 	if err := resp.ReadFrom(body); err != nil {
-		if req.Key() != int16(kmsg.ApiVersions) || req.GetVersion() < 3 {
-			return nil, fmt.Errorf("kafkaclient: the answer to %s does not read: %w", kmsg.NameForKey(req.Key()), err)
-		}
-		// An answer to a version the broker does not speak comes written
-		// in version 3, whatever the version asked in. Its header is
-		// flexible as the asked-in one's was.
-		resp = req.ResponseKind()
-		resp.SetVersion(3)
-		if err := resp.ReadFrom(body); err != nil {
-			return nil, fmt.Errorf("kafkaclient: the answer to %s does not read: %w", kmsg.NameForKey(req.Key()), err)
-		}
+		return nil, fmt.Errorf("kafkaclient: the answer to %s does not read: %w", kmsg.NameForKey(req.Key()), err)
 	}
 	return resp, nil
 }

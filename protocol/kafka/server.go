@@ -137,15 +137,24 @@ func (c *connection) serve(ctx context.Context, frame []byte) (bool, error) {
 		// Kafka closes the connection: there is nothing to answer with.
 		return false, fmt.Errorf("%w: %s (%d)", errNoRoute, kmsg.NameForKey(key), key)
 	}
-	h, body, err := parseHeader(frame, rt.isFlexible(version))
+	// The request header is written the flexible way from the first
+	// version that is. The response header goes with it, but for
+	// ApiVersions, whose response header is never flexible (KIP-511): a
+	// client that asked in a version the broker does not know reads the
+	// answer by that header alone.
+	flexible := rt.isFlexible(version)
+	h, body, err := parseHeader(frame, flexible)
 	if err != nil {
 		return false, err
+	}
+	if rt.key == kmsg.ApiVersions {
+		flexible = false
 	}
 	if !rt.versionOK(version) {
 		if rt.key == kmsg.ApiVersions {
 			// A client asking for a version the broker does not speak
 			// is told so, in the one version every such client reads.
-			answer, bad := c.encode(h, c.server.unsupportedVersions())
+			answer, bad := c.encode(h, flexible, c.server.unsupportedVersions())
 			if bad != nil {
 				return false, bad
 			}
@@ -173,7 +182,7 @@ func (c *connection) serve(ctx context.Context, frame []byte) (bool, error) {
 		c.server.requested(rt.key, len(frame), 0)
 		return !r.close, nil
 	}
-	answer, err := c.encode(h, resp)
+	answer, err := c.encode(h, flexible, resp)
 	if err != nil {
 		return false, err
 	}
@@ -204,12 +213,12 @@ func (s *Server) requested(key kmsg.Key, requestBytes, responseBytes int) {
 
 // unsupportedVersions is the answer to an ApiVersions request in a version
 // the broker does not speak: the error, and the one ApiVersions range there
-// is, so that the client knows what it may ask for next.
+// is, so that the client knows what it may ask for next (KIP-511).
 //
-// The answer is written in version 3 whatever the version asked in. A
-// client that asked in a version the broker does not know may not read an
-// answer in it, and version 3 is the one such a client reads: it is the
-// newest every client since Kafka 2.4 can be counted on to parse.
+// The answer's body is written in version 0 whatever the version asked in,
+// as Kafka writes it: a client that asked in a version the broker does not
+// know may not read an answer in it, and reads this one as version 0. Its
+// header is never flexible (KIP-511), whatever the request's was.
 func (s *Server) unsupportedVersions() kmsg.Response {
 	var mine []kmsg.ApiVersionsResponseApiKey
 	for _, k := range s.apiKeys {
@@ -217,17 +226,17 @@ func (s *Server) unsupportedVersions() kmsg.Response {
 			mine = append(mine, k)
 		}
 	}
-	return &kmsg.ApiVersionsResponse{Version: 3, ErrorCode: int16(errUnsupportedVersion), ApiKeys: mine}
+	return &kmsg.ApiVersionsResponse{ErrorCode: int16(errUnsupportedVersion), ApiKeys: mine}
 }
 
-// encode writes a response as a frame: its header, and its body at the
-// request's version.
-func (c *connection) encode(h requestHeader, resp kmsg.Response) ([]byte, error) {
+// encode writes a response as a frame: its header, flexible or not as the
+// request was, and its body at the response's version.
+func (c *connection) encode(h requestHeader, flexible bool, resp kmsg.Response) ([]byte, error) {
 	body := resp.AppendTo(nil)
 	if body == nil {
 		return nil, fmt.Errorf("%w: a response did not encode", errMalformed)
 	}
-	frame := appendResponseHeader(make([]byte, 0, 5+len(body)), h.correlationID, resp.IsFlexible())
+	frame := appendResponseHeader(make([]byte, 0, 5+len(body)), h.correlationID, flexible)
 	return append(frame, body...), nil
 }
 

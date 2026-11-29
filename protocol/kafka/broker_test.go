@@ -115,7 +115,7 @@ func send(t *testing.T, conn net.Conn, frame []byte) {
 // connection that was closed has none.
 func receive(t *testing.T, conn net.Conn) ([]byte, bool) {
 	t.Helper()
-	frame, err := protocol.ReadFrame(conn, nil, protocol.FrameLimits{Timeout: 5 * time.Second})
+	frame, err := protocol.ReadFrame(conn, nil, protocol.FrameLimits{MaxBytes: 1 << 20, Timeout: 5 * time.Second})
 	if err != nil {
 		return nil, false
 	}

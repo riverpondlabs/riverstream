@@ -1,6 +1,7 @@
 package kafka_test
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"testing"
@@ -72,19 +73,58 @@ func TestApiVersions(t *testing.T) {
 	}
 }
 
-// A version the broker does not speak is answered, in the version every
-// client reads, with the one range of ApiVersions there is; and the
-// connection stays for the client to ask again in it.
+// A version the broker does not speak is answered with the one range of
+// ApiVersions there is, in the shape Kafka writes such an answer in (KIP-511):
+// the header that never is flexible, and the body in version 0. The
+// connection stays for the client to ask again in that version.
 func TestApiVersionsUnsupported(t *testing.T) {
 	b := startBroker(t, nil, nil)
+	// On the wire: kgo, which Redpanda Console and kaf are built on, asks
+	// in version 5 first and reads the answer as version 0.
+	conn := rawConn(t, b)
+	req := &kmsg.ApiVersionsRequest{Version: 5}
+	frame := []byte{0, 18, 0, 5, 0, 0, 0, 7, 0, 11}
+	frame = append(frame, "riverstream"...)
+	frame = append(frame, 0)
+	frame = append(frame, req.AppendTo(nil)...)
+	send(t, conn, frame)
+	answer, ok := receive(t, conn)
+	if !ok {
+		t.Fatal("the broker did not answer")
+	}
+	want := []byte{0, 0, 0, 7, 0, 35, 0, 0, 0, 1, 0, 18, 0, 0, 0, 4}
+	if !bytes.Equal(answer, want) {
+		t.Errorf("the answer is % x, want a plain header then a version 0 body: % x", answer, want)
+	}
+
+	// A version the broker does speak has a flexible body, and still the
+	// header that never is flexible: the body reads straight after the
+	// correlation id.
+	req = &kmsg.ApiVersionsRequest{Version: 4}
+	frame = []byte{0, 18, 0, 4, 0, 0, 0, 8, 0, 11}
+	frame = append(frame, "riverstream"...)
+	frame = append(frame, 0)
+	frame = append(frame, req.AppendTo(nil)...)
+	send(t, conn, frame)
+	answer, ok = receive(t, conn)
+	if !ok {
+		t.Fatal("the broker did not answer")
+	}
+	supported := kmsg.NewApiVersionsResponse()
+	supported.Version = 4
+	if err := supported.ReadFrom(answer[4:]); err != nil || supported.ErrorCode != 0 || len(supported.ApiKeys) == 0 {
+		t.Errorf("version 4: error %d with %d keys, err %v", supported.ErrorCode, len(supported.ApiKeys), err)
+	}
+	_ = conn.Close()
+
 	c := dial(t, b)
 	resp, err := c.Request(context.Background(), &kmsg.ApiVersionsRequest{Version: 5})
 	if err != nil {
 		t.Fatalf("ApiVersions version 5: %v", err)
 	}
 	versions := resp.(*kmsg.ApiVersionsResponse)
-	if versions.ErrorCode != 35 {
-		t.Fatalf("error %d, want 35", versions.ErrorCode)
+	if versions.Version != 0 || versions.ErrorCode != 35 {
+		t.Fatalf("version %d, error %d, want version 0 and error 35", versions.Version, versions.ErrorCode)
 	}
 	if len(versions.ApiKeys) != 1 || versions.ApiKeys[0].ApiKey != int16(kmsg.ApiVersions) || versions.ApiKeys[0].MaxVersion != 4 {
 		t.Errorf("the answer offers %+v, want ApiVersions alone, to version 4", versions.ApiKeys)

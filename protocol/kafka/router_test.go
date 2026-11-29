@@ -84,9 +84,10 @@ func TestApiVersionsAreTheRoutes(t *testing.T) {
 		}
 	}
 	// The answer to a version the broker does not speak names the one
-	// ApiVersions range there is, in the version every client reads.
+	// ApiVersions range there is, with its body in the version every client
+	// reads, as Kafka writes it.
 	unsupported, ok := s.unsupportedVersions().(*kmsg.ApiVersionsResponse)
-	if !ok || unsupported.Version != 3 || unsupported.ErrorCode != 35 || len(unsupported.ApiKeys) != 1 || unsupported.ApiKeys[0].ApiKey != int16(kmsg.ApiVersions) {
+	if !ok || unsupported.Version != 0 || unsupported.ErrorCode != 35 || len(unsupported.ApiKeys) != 1 || unsupported.ApiKeys[0].ApiKey != int16(kmsg.ApiVersions) {
 		t.Errorf("the unsupported-version answer is %+v", unsupported)
 	}
 }
