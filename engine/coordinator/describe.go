@@ -2,10 +2,10 @@ package coordinator
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -44,7 +44,7 @@ func (c *Coordinator) Describe(ctx context.Context, names []string) []GroupDescr
 		g, err := c.load(ctx, name, false)
 		if err != nil {
 			descriptions[i] = GroupDescription{Group: name, State: Dead}
-			if !errors.Is(err, errs.UnknownGroup) {
+			if !stderrors.Is(err, errors.UnknownGroup) {
 				c.log.Warn("could not read a consumer group to describe it", "group", name, "err", err)
 			}
 			continue
@@ -108,7 +108,7 @@ type DeleteResult struct {
 }
 
 // Delete deletes each group named that has no members. A group that still
-// has members is not deleted, and says so with errs.GroupNotEmpty.
+// has members is not deleted, and says so with errors.GroupNotEmpty.
 func (c *Coordinator) Delete(ctx context.Context, names []string) []DeleteResult {
 	results := make([]DeleteResult, len(names))
 	for i, name := range names {
@@ -126,7 +126,7 @@ func (c *Coordinator) delete(ctx context.Context, name string) DeleteResult {
 	c.look(ctx, g, time.Now())
 	if g.st.State != Empty {
 		g.mu.Unlock()
-		return DeleteResult{Group: name, Err: errs.New(errs.GroupNotEmpty, "consumer group %q is %s with %d members", name, g.st.State, len(g.st.Members))}
+		return DeleteResult{Group: name, Err: errors.New(errors.GroupNotEmpty, "consumer group %q is %s with %d members", name, g.st.State, len(g.st.Members))}
 	}
 	err = c.groups.DeleteGroup(ctx, name)
 	g.mu.Unlock()

@@ -2,13 +2,13 @@ package storetest
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 	"fmt"
 	"strconv"
 	"sync"
 	"testing"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
 )
@@ -119,7 +119,7 @@ func testConcurrency(t *testing.T, open func(*testing.T) store.Store) {
 				for range 100 {
 					current, err := s.GetGroup(ctx, "counter")
 					switch {
-					case errors.Is(err, errs.UnknownGroup):
+					case stderrors.Is(err, errors.UnknownGroup):
 						_, err = s.PutGroup(ctx, store.GroupRecord{Name: "counter", State: "Stable", Detail: []byte("1")}, 0)
 					case err != nil:
 						failures <- err
@@ -132,7 +132,7 @@ func testConcurrency(t *testing.T, open func(*testing.T) store.Store) {
 						}
 						_, err = s.PutGroup(ctx, store.GroupRecord{Name: "counter", State: "Stable", Detail: []byte(strconv.Itoa(n + 1))}, current.Version)
 					}
-					if errors.Is(err, errs.Conflict) {
+					if stderrors.Is(err, errors.Conflict) {
 						continue // Someone else wrote first; read again.
 					}
 					if err != nil {
@@ -141,7 +141,7 @@ func testConcurrency(t *testing.T, open func(*testing.T) store.Store) {
 					}
 					return
 				}
-				failures <- errors.New("gave up after 100 conflicts")
+				failures <- stderrors.New("gave up after 100 conflicts")
 			}()
 		}
 		wg.Wait()

@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/riverpondlabs/riverstream/engine"
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
@@ -42,7 +42,7 @@ func (s *Server) produce(r *request, q *kmsg.ProduceRequest) (*kmsg.ProduceRespo
 			if err != nil {
 				// What does not parse is corrupt, whatever is wrong
 				// with it.
-				answers[i][j] = engine.PartitionResult{Err: errs.Wrap(err, errs.CorruptRecord)}
+				answers[i][j] = engine.PartitionResult{Err: errors.Wrap(err, errors.CorruptRecord)}
 				continue
 			}
 			if len(req.Streams) == 0 || req.Streams[len(req.Streams)-1].Name != t.Topic {
@@ -111,14 +111,14 @@ func refusedProduce(q *kmsg.ProduceRequest, code errorCode, why string) *kmsg.Pr
 
 // batchesOf parses the record batches a producer sent to a partition, of
 // which there may be more than one, one after the other. What does not parse
-// fails with errs.CorruptRecord, as it does at Kafka: a batch that is not
+// fails with errors.CorruptRecord, as it does at Kafka: a batch that is not
 // written as the format says is corrupt, whatever is wrong with it.
 func batchesOf(data []byte) ([]*record.Batch, error) {
 	var batches []*record.Batch
 	for len(data) > 0 {
 		batch, rest, err := record.ParseFirst(data)
 		if err != nil {
-			return nil, errs.Wrap(err, errs.CorruptRecord)
+			return nil, errors.Wrap(err, errors.CorruptRecord)
 		}
 		batches = append(batches, batch)
 		data = rest

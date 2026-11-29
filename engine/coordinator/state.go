@@ -26,7 +26,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 )
 
 // groupState is a consumer group's state in the rebalance protocol.
@@ -128,6 +128,10 @@ type state struct {
 	Members      []*member  `json:"members"`
 	Join         *joinPhase `json:"join,omitempty"`
 	Sync         *syncPhase `json:"sync,omitempty"`
+	// EmptySince is when the group last became empty, which is how long
+	// it has to be forgotten if nothing joins it. The zero time is a group
+	// that was never settled, or one written before this was kept.
+	EmptySince time.Time `json:"emptySince,omitempty"`
 }
 
 func (s *state) member(id string) *member {
@@ -172,10 +176,12 @@ func (s *state) remove(id string) bool {
 }
 
 // toEmpty makes the group an empty one. The generation stays as it is: the
-// next is still the one after it.
-func (s *state) toEmpty() {
+// next is still the one after it. now is when it became empty, which is
+// kept until something joins it again.
+func (s *state) toEmpty(now time.Time) {
 	s.State, s.Join, s.Sync = Empty, nil, nil
 	s.Leader, s.ProtocolName, s.Members = "", "", nil
+	s.EmptySince = now
 }
 
 // rebalanceTimeout is the longest of the members' rebalance timeouts.
@@ -254,19 +260,19 @@ func (j *joinPhase) markJoined(m *member, now time.Time, initialDelay time.Durat
 
 // completeJoin ends the join phase: it picks the leader and the protocol,
 // and opens a new generation for the group to sync in. It fails with
-// errs.InconsistentProtocol, and empties the group, when the members have no
+// errors.InconsistentProtocol, and empties the group, when the members have no
 // protocol in common.
 func (s *state) completeJoin(now time.Time) error {
 	join := s.Join
 	s.Join = nil
 	if len(s.Members) == 0 {
-		s.toEmpty()
+		s.toEmpty(now)
 		return nil
 	}
 	common := s.commonProtocols()
 	if len(common) == 0 {
-		s.toEmpty()
-		return errs.Bare(errs.InconsistentProtocol)
+		s.toEmpty(now)
+		return errors.Bare(errors.InconsistentProtocol)
 	}
 	// The leader stays if it is still of the group. Otherwise it is the
 	// first to have joined, and failing that the first by id.
@@ -434,7 +440,7 @@ func (s *state) settleSessions(now time.Time) settled {
 		// gathers again.
 		s.Members = slices.DeleteFunc(s.Members, func(m *member) bool { return !m.Synced })
 		if len(s.Members) == 0 {
-			s.toEmpty()
+			s.toEmpty(now)
 		} else {
 			s.startJoin(now, 0, false)
 		}
@@ -446,7 +452,7 @@ func (s *state) settleSessions(now time.Time) settled {
 		return settled{}
 	}
 	if len(s.Members) == 0 {
-		s.toEmpty()
+		s.toEmpty(now)
 	} else {
 		// Whoever is left gathers again.
 		s.startJoin(now, 0, false)
@@ -454,11 +460,10 @@ func (s *state) settleSessions(now time.Time) settled {
 	return settled{changed: true}
 }
 
-// a new round, and ends a sync phase that has run out of time.
-
 // nextDeadline is when something is next due to happen in the group, if
-// anything is due after now.
-func (s *state) nextDeadline(now time.Time) (time.Time, bool) {
+// anything is due after now. emptyTTL is how long an empty group is kept,
+// which is when the next thing is due in one.
+func (s *state) nextDeadline(now time.Time, emptyTTL time.Duration) (time.Time, bool) {
 	var next *time.Time
 	earliest := func(at time.Time) {
 		if next == nil || at.Before(*next) {
@@ -466,6 +471,12 @@ func (s *state) nextDeadline(now time.Time) (time.Time, bool) {
 		}
 	}
 	switch s.State {
+	case Empty:
+		// An empty group has its own end to be told of, so that the
+		// coordinator looks at it when it is due to be forgotten.
+		if emptyTTL >= 0 && !s.EmptySince.IsZero() {
+			earliest(s.EmptySince.Add(emptyTTL))
+		}
 	case PreparingRebalance:
 		if s.allJoined() {
 			earliest(s.Join.NotBefore)

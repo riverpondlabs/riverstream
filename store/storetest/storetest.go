@@ -108,7 +108,7 @@ func offsets(data store.PartitionData) []int64 {
 }
 
 // wantCode fails unless err carries the code, which is passed as one of the
-// errs codes: wantCode(t, err, errs.UnknownStream).
+// errs codes: wantCode(t, err, errors.UnknownStream).
 func wantCode(t *testing.T, err, want error) {
 	t.Helper()
 	if !errors.Is(err, want) {

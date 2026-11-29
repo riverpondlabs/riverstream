@@ -5,7 +5,7 @@
 // what may be appended to one, how a reader waits for records, and how long
 // records are kept. It knows nothing of a wire protocol, and nothing of how
 // a backend stores anything: it sees the backend through package store, and
-// fails with the codes of package errs, which an adapter maps onto its own
+// fails with the codes of package errors, which an adapter maps onto its own
 // protocol's errors.
 //
 // The engine keeps no state of its own that a restart loses. Everything a
@@ -15,14 +15,14 @@
 package engine
 
 import (
-	"errors"
+	stderrors "errors"
 	"log/slog"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/engine/coordinator"
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 )
 
@@ -145,19 +145,19 @@ func (c Config) withDefaults() Config {
 func (c Config) Validate() error {
 	switch {
 	case c.DefaultPartitions < 0:
-		return errors.New("engine: DefaultPartitions is negative")
+		return stderrors.New("engine: DefaultPartitions is negative")
 	case c.MaxMessageBytes < 0:
-		return errors.New("engine: MaxMessageBytes is negative")
+		return stderrors.New("engine: MaxMessageBytes is negative")
 	case c.MaxTimestampSkew < 0:
-		return errors.New("engine: MaxTimestampSkew is negative")
+		return stderrors.New("engine: MaxTimestampSkew is negative")
 	case c.MaxDecodedBytes < 0:
-		return errors.New("engine: MaxDecodedBytes is negative")
+		return stderrors.New("engine: MaxDecodedBytes is negative")
 	case c.MaintenanceInterval < 0:
-		return errors.New("engine: MaintenanceInterval is negative")
+		return stderrors.New("engine: MaintenanceInterval is negative")
 	case c.MaxFetchWait < 0:
-		return errors.New("engine: MaxFetchWait is negative")
+		return stderrors.New("engine: MaxFetchWait is negative")
 	case c.MaxFetchBytes < 0:
-		return errors.New("engine: MaxFetchBytes is negative")
+		return stderrors.New("engine: MaxFetchBytes is negative")
 	}
 	return c.Coordinator.Validate()
 }
@@ -175,7 +175,7 @@ type streamSettings struct {
 }
 
 // parseSettings reads a stream's configuration, over the engine's defaults.
-// It fails with errs.InvalidConfig for an entry the engine reads and cannot
+// It fails with errors.InvalidConfig for an entry the engine reads and cannot
 // make sense of.
 func (e *Engine) parseSettings(config map[string]string) (streamSettings, error) {
 	s := streamSettings{
@@ -194,7 +194,7 @@ func (e *Engine) parseSettings(config map[string]string) (streamSettings, error)
 			case "compact":
 				merges = true
 			default:
-				return streamSettings{}, errs.New(errs.InvalidConfig, "%s = %q, which has a policy that is neither delete nor compact", ConfigCleanupPolicy, raw)
+				return streamSettings{}, errors.New(errors.InvalidConfig, "%s = %q, which has a policy that is neither delete nor compact", ConfigCleanupPolicy, raw)
 			}
 		}
 		s.delete, s.compact = removes, merges
@@ -205,7 +205,7 @@ func (e *Engine) parseSettings(config map[string]string) (streamSettings, error)
 			return streamSettings{}, err
 		}
 		if ms < -1 {
-			return streamSettings{}, errs.New(errs.InvalidConfig, "%s = %d, and must be at least -1", ConfigRetentionMS, ms)
+			return streamSettings{}, errors.New(errors.InvalidConfig, "%s = %d, and must be at least -1", ConfigRetentionMS, ms)
 		}
 		s.retention = time.Duration(ms) * time.Millisecond
 	}
@@ -215,7 +215,7 @@ func (e *Engine) parseSettings(config map[string]string) (streamSettings, error)
 			return streamSettings{}, err
 		}
 		if bytes < -1 {
-			return streamSettings{}, errs.New(errs.InvalidConfig, "%s = %d, and must be at least -1", ConfigRetentionBytes, bytes)
+			return streamSettings{}, errors.New(errors.InvalidConfig, "%s = %d, and must be at least -1", ConfigRetentionBytes, bytes)
 		}
 		s.retentionBytes = bytes
 	}
@@ -225,7 +225,7 @@ func (e *Engine) parseSettings(config map[string]string) (streamSettings, error)
 			return streamSettings{}, err
 		}
 		if bytes < 0 {
-			return streamSettings{}, errs.New(errs.InvalidConfig, "%s = %d, and must not be negative", ConfigMaxMessageBytes, bytes)
+			return streamSettings{}, errors.New(errors.InvalidConfig, "%s = %d, and must not be negative", ConfigMaxMessageBytes, bytes)
 		}
 		s.maxMessageBytes = int(bytes)
 	}
@@ -236,18 +236,18 @@ func (e *Engine) parseSettings(config map[string]string) (streamSettings, error)
 		case "LogAppendTime":
 			s.timestampType = record.LogAppendTime
 		default:
-			return streamSettings{}, errs.New(errs.InvalidConfig, "%s = %q, and must be CreateTime or LogAppendTime", ConfigTimestampType, raw)
+			return streamSettings{}, errors.New(errors.InvalidConfig, "%s = %q, and must be CreateTime or LogAppendTime", ConfigTimestampType, raw)
 		}
 	}
 	return s, nil
 }
 
 // parseInt64 reads an integer configuration entry, and fails with
-// errs.InvalidConfig when it is not one.
+// errors.InvalidConfig when it is not one.
 func parseInt64(name, raw string) (int64, error) {
 	n, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
-		return 0, errs.Wrapf(err, errs.InvalidConfig, "%s = %q, which is not an integer", name, raw)
+		return 0, errors.Wrapf(err, errors.InvalidConfig, "%s = %q, which is not an integer", name, raw)
 	}
 	return n, nil
 }

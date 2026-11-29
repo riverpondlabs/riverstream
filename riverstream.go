@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/riverpondlabs/riverstream/engine"
+	"github.com/riverpondlabs/riverstream/protocol"
 	"github.com/riverpondlabs/riverstream/protocol/kafka"
 	"github.com/riverpondlabs/riverstream/store"
 	"github.com/riverpondlabs/riverstream/store/mem"
@@ -41,6 +42,10 @@ type Config struct {
 	// Admin is the operations endpoint: health, metrics and stats. The
 	// default has none.
 	Admin Admin
+	// Observer is told of the connections the broker takes and of the
+	// requests it answers. With none, the broker counts them itself, for
+	// its operations endpoint.
+	Observer protocol.Observer
 	// Logger is where the broker logs. The default is slog.Default().
 	Logger *slog.Logger
 }

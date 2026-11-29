@@ -2,10 +2,10 @@ package engine
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 	"testing"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 )
 
@@ -51,14 +51,14 @@ func TestListOffsets(t *testing.T) {
 	// Positions this engine does not have, and partitions that do not
 	// exist, are errors for their place.
 	for _, timestamp := range []int64{-3, -5, -100} {
-		if result := e.ListOffsets(ctx, "orders", []ListOffset{{Timestamp: timestamp}})[0]; !errors.Is(result.Err, errs.InvalidArgument) {
+		if result := e.ListOffsets(ctx, "orders", []ListOffset{{Timestamp: timestamp}})[0]; !stderrors.Is(result.Err, errors.InvalidArgument) {
 			t.Errorf("ListOffsets(%d): err = %v, want InvalidArgument", timestamp, result.Err)
 		}
 	}
-	if result := e.ListOffsets(ctx, "orders", []ListOffset{{Partition: 7, Timestamp: LatestOffset}})[0]; !errors.Is(result.Err, errs.UnknownPartition) {
+	if result := e.ListOffsets(ctx, "orders", []ListOffset{{Partition: 7, Timestamp: LatestOffset}})[0]; !stderrors.Is(result.Err, errors.UnknownPartition) {
 		t.Errorf("a missing partition: err = %v, want UnknownPartition", result.Err)
 	}
-	if result := e.ListOffsets(ctx, "missing", []ListOffset{{Timestamp: LatestOffset}})[0]; !errors.Is(result.Err, errs.UnknownStream) {
+	if result := e.ListOffsets(ctx, "missing", []ListOffset{{Timestamp: LatestOffset}})[0]; !stderrors.Is(result.Err, errors.UnknownStream) {
 		t.Errorf("a missing stream: err = %v, want UnknownStream", result.Err)
 	}
 }
@@ -98,14 +98,14 @@ func TestDeleteRecords(t *testing.T) {
 	// An offset beyond the log, or below -1, is an error and removes
 	// nothing.
 	for _, offset := range []int64{8, -5} {
-		if result := e.DeleteRecords(ctx, "orders", []DeleteRecordsPartition{{Partition: 0, Offset: offset}})[0]; !errors.Is(result.Err, errs.OffsetOutOfRange) || result.LowWatermark != -1 {
+		if result := e.DeleteRecords(ctx, "orders", []DeleteRecordsPartition{{Partition: 0, Offset: offset}})[0]; !stderrors.Is(result.Err, errors.OffsetOutOfRange) || result.LowWatermark != -1 {
 			t.Errorf("DeleteRecords(%d) = %+v, want OffsetOutOfRange", offset, result)
 		}
 	}
 	if start, _ := watermarks(ctx, t, e, "orders", 0); start != 4 {
 		t.Errorf("a refused request removed records: the log starts at %d", start)
 	}
-	if result := e.DeleteRecords(ctx, "orders", []DeleteRecordsPartition{{Partition: 7, Offset: 0}})[0]; !errors.Is(result.Err, errs.UnknownPartition) {
+	if result := e.DeleteRecords(ctx, "orders", []DeleteRecordsPartition{{Partition: 7, Offset: 0}})[0]; !stderrors.Is(result.Err, errors.UnknownPartition) {
 		t.Errorf("a missing partition: err = %v, want UnknownPartition", result.Err)
 	}
 

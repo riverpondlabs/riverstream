@@ -1,4 +1,4 @@
-package errs
+package errors
 
 // Code names what went wrong. Its zero value is not a code: it is what Of
 // returns for an error that carries none.
@@ -86,7 +86,7 @@ func (c Code) String() string {
 }
 
 // Error makes a Code an error, so that it can serve as a sentinel:
-// errors.Is(err, errs.UnknownStream) reports whether err carries that code.
+// errors.Is(err, errors.UnknownStream) reports whether err carries that code.
 func (c Code) Error() string {
 	return c.String()
 }

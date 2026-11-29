@@ -5,12 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
+	stderrors "errors"
 	"log/slog"
 	"sync"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -20,6 +20,7 @@ const (
 	kafkaMaxSessionTimeout     = 30 * time.Minute
 	kafkaInitialRebalanceDelay = 3 * time.Second
 	kafkaMaxOffsetMetadata     = 4096
+	kafkaEmptyGroupTTL         = 7 * 24 * time.Hour
 )
 
 // tickTimeout bounds how long a timer's look at a group may take.
@@ -39,6 +40,12 @@ type Config struct {
 	// MaxOffsetMetadata is how many characters a committed position may
 	// carry as its note. The default is 4096, which is Kafka's.
 	MaxOffsetMetadata int
+	// EmptyGroupTTL is how long a group that has no member is kept before
+	// it is forgotten, if nothing joins it in that time. A group that
+	// committed positions keeps them: forgetting the group forgets the
+	// positions with it, as Kafka does. The default is 7 days, which is
+	// Kafka's; a negative one keeps an empty group for good.
+	EmptyGroupTTL time.Duration
 	// Logger is where the coordinator logs. The default is slog.Default.
 	Logger *slog.Logger
 }
@@ -51,6 +58,7 @@ func DefaultConfig() Config {
 		MinSessionTimeout:     kafkaMinSessionTimeout,
 		MaxSessionTimeout:     kafkaMaxSessionTimeout,
 		MaxOffsetMetadata:     kafkaMaxOffsetMetadata,
+		EmptyGroupTTL:         kafkaEmptyGroupTTL,
 	}
 }
 
@@ -69,6 +77,9 @@ func (c Config) withDefaults() Config {
 	if c.MaxOffsetMetadata == 0 {
 		c.MaxOffsetMetadata = d.MaxOffsetMetadata
 	}
+	if c.EmptyGroupTTL == 0 {
+		c.EmptyGroupTTL = d.EmptyGroupTTL
+	}
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}
@@ -79,13 +90,13 @@ func (c Config) withDefaults() Config {
 func (c Config) Validate() error {
 	switch {
 	case c.InitialRebalanceDelay < 0:
-		return errors.New("coordinator: InitialRebalanceDelay is negative")
+		return stderrors.New("coordinator: InitialRebalanceDelay is negative")
 	case c.MinSessionTimeout < 0, c.MaxSessionTimeout < 0:
-		return errors.New("coordinator: a session timeout limit is negative")
+		return stderrors.New("coordinator: a session timeout limit is negative")
 	case c.MinSessionTimeout > c.MaxSessionTimeout:
-		return errors.New("coordinator: MinSessionTimeout is above MaxSessionTimeout")
+		return stderrors.New("coordinator: MinSessionTimeout is above MaxSessionTimeout")
 	case c.MaxOffsetMetadata < 0:
-		return errors.New("coordinator: MaxOffsetMetadata is negative")
+		return stderrors.New("coordinator: MaxOffsetMetadata is negative")
 	}
 	return nil
 }
@@ -101,6 +112,11 @@ type Coordinator struct {
 	// newID makes the id of a member that has none.
 	newID func(clientID string) string
 
+	// done is closed by Close, which ends the waits of every request the
+	// coordinator is holding and stops every group's timer.
+	done      chan struct{}
+	closeOnce sync.Once
+
 	// mu guards byName.
 	mu     sync.Mutex
 	byName map[string]*group
@@ -110,19 +126,63 @@ type Coordinator struct {
 // backend.
 func New(cfg Config, groups store.GroupStore, offsets store.OffsetStore) (*Coordinator, error) {
 	if groups == nil || offsets == nil {
-		return nil, errors.New("coordinator: New needs a group store and an offset store")
+		return nil, stderrors.New("coordinator: New needs a group store and an offset store")
 	}
 	cfg = cfg.withDefaults()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	return &Coordinator{cfg: cfg, log: cfg.Logger, groups: groups, offsets: offsets, newID: newMemberID, byName: map[string]*group{}}, nil
+	return &Coordinator{
+		cfg:     cfg,
+		log:     cfg.Logger,
+		groups:  groups,
+		offsets: offsets,
+		newID:   newMemberID,
+		done:    make(chan struct{}),
+		byName:  map[string]*group{},
+	}, nil
 }
 
 // Config returns the coordinator's configuration, with its defaults filled
 // in.
 func (c *Coordinator) Config() Config {
 	return c.cfg
+}
+
+// Close ends what the coordinator has in hand: every request a group is
+// holding is answered with errs.Unavailable, and every group's timer is
+// stopped, so that nothing writes to a backend the broker is closing. The
+// groups stay as the backend has them, where a restart finds them.
+//
+// Close is safe to call more than once, and before the coordinator has
+// served anything.
+func (c *Coordinator) Close() {
+	c.closeOnce.Do(func() {
+		close(c.done)
+		c.mu.Lock()
+		groups := make([]*group, 0, len(c.byName))
+		for _, g := range c.byName {
+			groups = append(groups, g)
+		}
+		// The groups are forgotten, so that a request made after Close
+		// reads the backend again rather than a state Close has left.
+		c.byName = map[string]*group{}
+		c.mu.Unlock()
+		for _, g := range groups {
+			g.mu.Lock()
+			if g.timer != nil {
+				g.timer.Stop()
+				g.timer = nil
+			}
+			// What a group was holding is let go with the backend's
+			// own answer for a call after Close.
+			for w := range g.waiters {
+				w.answer(store.ErrClosed())
+				g.finish(w)
+			}
+			g.mu.Unlock()
+		}
+	})
 }
 
 // group is a consumer group the coordinator has loaded, with what a request
@@ -169,7 +229,7 @@ func (c *Coordinator) load(ctx context.Context, name string, create bool) (*grou
 		return g, nil
 	}
 	rec, err := c.groups.GetGroup(ctx, name)
-	if errors.Is(err, errs.UnknownGroup) && create {
+	if stderrors.Is(err, errors.UnknownGroup) && create {
 		if rec, err = c.makeGroup(ctx, name); err != nil {
 			return nil, err
 		}
@@ -178,7 +238,7 @@ func (c *Coordinator) load(ctx context.Context, name string, create bool) (*grou
 	}
 	g := &group{name: name, rec: rec, waiters: map[*waiter]struct{}{}}
 	if err := json.Unmarshal(rec.Detail, &g.st); err != nil {
-		return nil, errs.Wrapf(err, errs.Unavailable, "the stored state of consumer group %q", name)
+		return nil, errors.Wrapf(err, errors.Unavailable, "the stored state of consumer group %q", name)
 	}
 	// Every member starts over with a whole session: the coordinator's
 	// memory of their heartbeats did not survive the restart.
@@ -195,11 +255,11 @@ func (c *Coordinator) load(ctx context.Context, name string, create bool) (*grou
 func (c *Coordinator) makeGroup(ctx context.Context, name string) (store.GroupRecord, error) {
 	detail, err := json.Marshal(state{State: Empty})
 	if err != nil {
-		return store.GroupRecord{}, errs.Wrap(err, errs.Unavailable)
+		return store.GroupRecord{}, errors.Wrap(err, errors.Unavailable)
 	}
 	rec, err := c.groups.PutGroup(ctx, store.GroupRecord{Name: name, State: string(Empty), Detail: detail}, 0)
 	var conflict *store.ConflictError
-	if errors.As(err, &conflict) {
+	if stderrors.As(err, &conflict) {
 		return conflict.Current, nil
 	}
 	return rec, err
@@ -230,19 +290,19 @@ func (c *Coordinator) evict(g *group) {
 func (c *Coordinator) save(ctx context.Context, g *group) error {
 	detail, err := json.Marshal(g.st)
 	if err != nil {
-		return errs.Wrapf(err, errs.Unavailable, "encode the state of consumer group %q", g.name)
+		return errors.Wrapf(err, errors.Unavailable, "encode the state of consumer group %q", g.name)
 	}
 	rec := g.rec
 	rec.Name, rec.ProtocolType, rec.State, rec.Detail = g.name, g.st.ProtocolType, string(g.st.State), detail
 	saved, err := c.groups.PutGroup(ctx, rec, g.rec.Version)
 	var conflict *store.ConflictError
-	if errors.As(err, &conflict) {
+	if stderrors.As(err, &conflict) {
 		g.rec = conflict.Current
 		g.rec.Name = g.name
 		if decodeErr := json.Unmarshal(conflict.Current.Detail, &g.st); decodeErr != nil {
-			return errs.Wrapf(decodeErr, errs.Unavailable, "the stored state of consumer group %q", g.name)
+			return errors.Wrapf(decodeErr, errors.Unavailable, "the stored state of consumer group %q", g.name)
 		}
-		return errs.Wrapf(err, errs.Unavailable, "consumer group %q was changed by another writer", g.name)
+		return errors.Wrapf(err, errors.Unavailable, "consumer group %q was changed by another writer", g.name)
 	}
 	if err != nil {
 		return err
@@ -255,6 +315,13 @@ func (c *Coordinator) save(ctx context.Context, g *group) error {
 // answered, and sets the group's timer for what is due next. It is called
 // with the group locked, on every change and at the start of every request.
 func (c *Coordinator) look(ctx context.Context, g *group, now time.Time) {
+	// An empty group that has held no position for long enough is
+	// forgotten, so that groups a client made and abandoned do not pile
+	// up for the life of the broker. It is done before anything else is
+	// looked at: there is nothing left in the group to settle.
+	if c.expired(g, now) {
+		return
+	}
 	outcome := g.st.settle(now)
 	if outcome.failed != nil {
 		g.joinErr = outcome.failed
@@ -264,13 +331,53 @@ func (c *Coordinator) look(ctx context.Context, g *group, now time.Time) {
 			// The state stays as it is in memory. The next look
 			// writes it, if the next write goes through.
 			g.dirty = true
-			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			if !stderrors.Is(err, context.Canceled) && !stderrors.Is(err, context.DeadlineExceeded) {
 				c.log.Warn("could not write the state of a consumer group", "group", g.name, "err", err)
 			}
 		}
 	}
 	g.release()
 	c.arm(g, now)
+}
+
+// expired forgets a group that has been empty for longer than the config
+// keeps one, and has no committed position to keep it for. It reports
+// whether the group is gone. It is called with the group locked.
+//
+// A group with positions is kept: forgetting it would forget the positions,
+// which a reader that comes back for them expects to find.
+func (c *Coordinator) expired(g *group, now time.Time) bool {
+	if c.cfg.EmptyGroupTTL < 0 || g.st.State != Empty || g.st.EmptySince.IsZero() {
+		return false
+	}
+	if now.Before(g.st.EmptySince.Add(c.cfg.EmptyGroupTTL)) {
+		return false
+	}
+	// A group that committed something is worth keeping, even empty: the
+	// positions are what a reader resumes from.
+	committed, err := c.offsets.FetchOffsets(context.Background(), g.name, nil)
+	if err != nil || len(committed) > 0 {
+		return false
+	}
+	if err := c.groups.DeleteGroup(context.Background(), g.name); err != nil {
+		// The group stays in memory and is tried again: a backend that
+		// cannot be written to now may well be later.
+		c.log.Warn("could not forget an empty consumer group", "group", g.name, "err", err)
+		return false
+	}
+	if g.timer != nil {
+		g.timer.Stop()
+		g.timer = nil
+	}
+	// The group is taken out of the map here rather than by evict, which
+	// would lock a group that is locked already.
+	c.mu.Lock()
+	if c.byName[g.name] == g {
+		delete(c.byName, g.name)
+	}
+	c.mu.Unlock()
+	c.log.Debug("forgot an empty consumer group", "group", g.name)
+	return true
 }
 
 // arm sets the group's timer for the next thing due in it, if one is due.
@@ -280,7 +387,7 @@ func (c *Coordinator) arm(g *group, now time.Time) {
 		g.timer.Stop()
 		g.timer = nil
 	}
-	if when, ok := g.st.nextDeadline(now); ok {
+	if when, ok := g.st.nextDeadline(now, c.cfg.EmptyGroupTTL); ok {
 		g.timer = time.AfterFunc(when.Sub(now), func() { c.tick(g) })
 	}
 }
@@ -291,6 +398,13 @@ func (c *Coordinator) tick(g *group) {
 	defer cancel()
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// A timer that was in flight when Close stopped it finds the
+	// coordinator done, and writes nothing to a backend being closed.
+	select {
+	case <-c.done:
+		return
+	default:
+	}
 	c.look(ctx, g, time.Now())
 }
 
@@ -328,6 +442,13 @@ func (c *Coordinator) hold(ctx context.Context, g *group, w *waiter) {
 			w.answer(ctx.Err())
 		}
 		return
+	case <-c.done:
+		g.mu.Lock()
+		if _, waiting := g.waiters[w]; waiting {
+			delete(g.waiters, w)
+			w.answer(store.ErrClosed())
+		}
+		return
 	}
 	g.mu.Lock()
 }
@@ -352,7 +473,7 @@ func (g *group) release() {
 			// failed for want of a common protocol says so.
 			err := g.joinErr
 			if err == nil || w.syncing {
-				err = errs.New(errs.UnknownMember, "member %q is no longer of the group", w.member)
+				err = errors.New(errors.UnknownMember, "member %q is no longer of the group", w.member)
 			}
 			w.answer(err)
 		case !w.syncing && g.st.State != PreparingRebalance && g.st.State != Empty:
@@ -363,7 +484,7 @@ func (g *group) release() {
 		case w.syncing && g.st.State == PreparingRebalance:
 			// The group is gathering again. The member has to
 			// rejoin before it can sync.
-			w.answer(errs.Bare(errs.RebalanceInProgress))
+			w.answer(errors.Bare(errors.RebalanceInProgress))
 		default:
 			// Nothing has changed for this request.
 			continue

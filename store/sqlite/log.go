@@ -3,9 +3,9 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"errors"
+	stderrors "errors"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
 )
@@ -56,7 +56,7 @@ func (b *Backend) Append(ctx context.Context, ref store.PartitionRef, batches []
 func parseStored(raw []byte, first int64) (*record.Batch, error) {
 	batch, err := record.Parse(raw)
 	if err != nil {
-		return nil, errs.Wrapf(err, errs.Unavailable, "the batch stored at offset %d", first)
+		return nil, errors.Wrapf(err, errors.Unavailable, "the batch stored at offset %d", first)
 	}
 	return batch, nil
 }
@@ -69,7 +69,7 @@ func storedBatch(raw []byte, first, last int64) (*record.Batch, error) {
 		return nil, err
 	}
 	if batch.BaseOffset != first || batch.LastOffset() != last {
-		return nil, errs.New(errs.Unavailable, "the batch stored at offset %d says it ends at %d, where the index says %d", first, batch.LastOffset(), last)
+		return nil, errors.New(errors.Unavailable, "the batch stored at offset %d says it ends at %d, where the index says %d", first, batch.LastOffset(), last)
 	}
 	return batch, nil
 }
@@ -82,7 +82,7 @@ func recordsOf(raw []byte, first int64) ([]record.Record, error) {
 	}
 	records, err := batch.Records()
 	if err != nil {
-		return nil, errs.Wrapf(err, errs.Unavailable, "the records of the batch stored at offset %d", first)
+		return nil, errors.Wrapf(err, errors.Unavailable, "the records of the batch stored at offset %d", first)
 	}
 	return records, nil
 }
@@ -95,7 +95,7 @@ func (b *Backend) Read(ctx context.Context, ref store.PartitionRef, offset int64
 			return store.PartitionData{}, err
 		}
 		if offset < p.LogStartOffset || offset > p.LogEndOffset {
-			return store.PartitionData{}, errs.New(errs.OffsetOutOfRange, "offset %d is outside the log, which runs from %d to %d", offset, p.LogStartOffset, p.LogEndOffset)
+			return store.PartitionData{}, errors.New(errors.OffsetOutOfRange, "offset %d is outside the log, which runs from %d to %d", offset, p.LogStartOffset, p.LogEndOffset)
 		}
 		data := store.PartitionData{Watermarks: p.Watermarks}
 		if offset == p.LogEndOffset {
@@ -220,7 +220,7 @@ func (b *Backend) MaxTimestamp(ctx context.Context, ref store.PartitionRef) (int
 			where stream_id = ? and partition = ?
 			order by max_timestamp desc, first_offset
 			limit 1`, p.streamID, ref.Partition).Scan(&first, &top, &raw)
-		if errors.Is(err, sql.ErrNoRows) {
+		if stderrors.Is(err, sql.ErrNoRows) {
 			return latestRecord{}, nil
 		}
 		if err != nil {
@@ -235,7 +235,7 @@ func (b *Backend) MaxTimestamp(ctx context.Context, ref store.PartitionRef) (int
 				return latestRecord{offset: r.Offset, timestamp: top, found: true}, nil
 			}
 		}
-		return latestRecord{}, errs.New(errs.Unavailable, "the batch stored at offset %d has no record at its latest timestamp %d", first, top)
+		return latestRecord{}, errors.New(errors.Unavailable, "the batch stored at offset %d has no record at its latest timestamp %d", first, top)
 	})
 	return latest.offset, latest.timestamp, latest.found, err
 }
@@ -248,7 +248,7 @@ func (b *Backend) Truncate(ctx context.Context, ref store.PartitionRef, newLogSt
 			return store.Watermarks{}, err
 		}
 		if newLogStart < 0 || newLogStart > p.LogEndOffset {
-			return store.Watermarks{}, errs.New(errs.OffsetOutOfRange, "log start offset %d is outside the log, which ends at %d", newLogStart, p.LogEndOffset)
+			return store.Watermarks{}, errors.New(errors.OffsetOutOfRange, "log start offset %d is outside the log, which ends at %d", newLogStart, p.LogEndOffset)
 		}
 		removed, err := deleteBatches(ctx, tx, p.streamID, ref.Partition, `last_offset < ?`, newLogStart)
 		if err != nil {
@@ -288,18 +288,18 @@ func cutBatch(ctx context.Context, tx *sql.Tx, streamID int64, partition int32, 
 		where stream_id = ? and partition = ? and first_offset < ? and last_offset >= ?`,
 		streamID, partition, offset, offset).Scan(&first, &data)
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	case stderrors.Is(err, sql.ErrNoRows):
 		return 0, nil
 	case err != nil:
 		return 0, wrap(err)
 	}
 	batch, err := record.Parse(data)
 	if err != nil {
-		return 0, errs.Wrap(err, errs.CorruptRecord)
+		return 0, errors.Wrap(err, errors.CorruptRecord)
 	}
 	rest, err := batch.From(offset)
 	if err != nil {
-		return 0, errs.Wrap(err, errs.CorruptRecord)
+		return 0, errors.Wrap(err, errors.CorruptRecord)
 	}
 	if err := run(ctx, tx, `
 		update batches set first_offset = ?, max_timestamp = ?, size_bytes = ?, data = ?
@@ -318,7 +318,7 @@ func (b *Backend) Replace(ctx context.Context, ref store.PartitionRef, from, to 
 			return err
 		}
 		if from < p.LogStartOffset || from >= to || to > p.LogEndOffset {
-			return errs.New(errs.InvalidArgument, "range [%d, %d) is not inside the log [%d, %d)", from, to, p.LogStartOffset, p.LogEndOffset)
+			return errors.New(errors.InvalidArgument, "range [%d, %d) is not inside the log [%d, %d)", from, to, p.LogStartOffset, p.LogEndOffset)
 		}
 		// A batch that straddles an end of the range cannot be swapped
 		// whole.
@@ -333,12 +333,12 @@ func (b *Backend) Replace(ctx context.Context, ref store.PartitionRef, from, to 
 			return wrap(err)
 		}
 		if straddling > 0 {
-			return errs.New(errs.InvalidArgument, "a batch straddles the range [%d, %d)", from, to)
+			return errors.New(errors.InvalidArgument, "a batch straddles the range [%d, %d)", from, to)
 		}
 		last := from - 1
 		for _, batch := range batches {
 			if batch.BaseOffset <= last || batch.LastOffset() >= to {
-				return errs.New(errs.InvalidArgument, "the batch at [%d, %d] does not fit in the range [%d, %d) after the batch that ends at %d", batch.BaseOffset, batch.LastOffset(), from, to, last)
+				return errors.New(errors.InvalidArgument, "the batch at [%d, %d] does not fit in the range [%d, %d) after the batch that ends at %d", batch.BaseOffset, batch.LastOffset(), from, to, last)
 			}
 			last = batch.LastOffset()
 		}

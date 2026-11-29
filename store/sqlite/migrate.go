@@ -6,7 +6,7 @@ import (
 	"embed"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 )
 
 //go:embed migrations/*.sql
@@ -30,7 +30,7 @@ func (b *Backend) migrate(ctx context.Context) error {
 			return wrap(err)
 		}
 		if version > len(migrationFiles) {
-			return errs.New(errs.Unsupported, "the database is at schema version %d, and this build knows up to %d", version, len(migrationFiles))
+			return errors.New(errors.Unsupported, "the database is at schema version %d, and this build knows up to %d", version, len(migrationFiles))
 		}
 		for i, name := range migrationFiles {
 			if i < version {
@@ -48,10 +48,10 @@ func (b *Backend) migrate(ctx context.Context) error {
 func applyMigration(ctx context.Context, tx *sql.Tx, version int, name string) error {
 	statements, err := migrations.ReadFile("migrations/" + name)
 	if err != nil {
-		return errs.Wrapf(err, errs.Unavailable, "read migration %s", name)
+		return errors.Wrapf(err, errors.Unavailable, "read migration %s", name)
 	}
 	if _, err := tx.ExecContext(ctx, string(statements)); err != nil {
-		return errs.Wrapf(err, errs.Unavailable, "apply migration %s", name)
+		return errors.Wrapf(err, errors.Unavailable, "apply migration %s", name)
 	}
 	return run(ctx, tx, `insert into schema_migrations (version, applied_at) values (?, ?)`, version, time.Now().UnixMilli())
 }

@@ -22,7 +22,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
 )
@@ -33,7 +33,7 @@ const Scheme = "memory"
 // Factory opens the backend, as store.Registry wants.
 func Factory(_ context.Context, opt store.Options) (store.Store, error) {
 	if opt.URL.RawQuery != "" {
-		return nil, errs.New(errs.InvalidArgument, "the memory backend takes no options, and the URL has %q", opt.URL.RawQuery)
+		return nil, errors.New(errors.InvalidArgument, "the memory backend takes no options, and the URL has %q", opt.URL.RawQuery)
 	}
 	return New(), nil
 }
@@ -121,10 +121,10 @@ func (b *Backend) open() error {
 func (b *Backend) partition(ref store.PartitionRef) (*partition, error) {
 	s, ok := b.streams[ref.Stream]
 	if !ok {
-		return nil, errs.New(errs.UnknownStream, "stream %q", ref.Stream)
+		return nil, errors.New(errors.UnknownStream, "stream %q", ref.Stream)
 	}
 	if ref.Partition < 0 || ref.Partition >= s.info.Partitions {
-		return nil, errs.New(errs.UnknownPartition, "partition %d of stream %q", ref.Partition, ref.Stream)
+		return nil, errors.New(errors.UnknownPartition, "partition %d of stream %q", ref.Partition, ref.Stream)
 	}
 	return s.parts[ref.Partition], nil
 }
@@ -138,7 +138,7 @@ func (p *partition) watermarks() store.Watermarks {
 // CreateStream creates a stream.
 func (b *Backend) CreateStream(_ context.Context, ns store.NewStream) (store.Stream, error) {
 	if ns.Partitions <= 0 {
-		return store.Stream{}, errs.New(errs.InvalidPartitionCount, "%d partitions", ns.Partitions)
+		return store.Stream{}, errors.New(errors.InvalidPartitionCount, "%d partitions", ns.Partitions)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -146,7 +146,7 @@ func (b *Backend) CreateStream(_ context.Context, ns store.NewStream) (store.Str
 		return store.Stream{}, err
 	}
 	if _, exists := b.streams[ns.Name]; exists {
-		return store.Stream{}, errs.New(errs.StreamExists, "stream %q", ns.Name)
+		return store.Stream{}, errors.New(errors.StreamExists, "stream %q", ns.Name)
 	}
 	s := &stream{
 		info: store.Stream{
@@ -174,7 +174,7 @@ func (b *Backend) DeleteStream(_ context.Context, name string) error {
 	}
 	s, ok := b.streams[name]
 	if !ok {
-		return errs.New(errs.UnknownStream, "stream %q", name)
+		return errors.New(errors.UnknownStream, "stream %q", name)
 	}
 	delete(b.streams, name)
 	delete(b.byID, s.info.ID)
@@ -197,7 +197,7 @@ func (b *Backend) GetStream(_ context.Context, name string) (store.Stream, error
 	}
 	s, ok := b.streams[name]
 	if !ok {
-		return store.Stream{}, errs.New(errs.UnknownStream, "stream %q", name)
+		return store.Stream{}, errors.New(errors.UnknownStream, "stream %q", name)
 	}
 	return s.info, nil
 }
@@ -211,7 +211,7 @@ func (b *Backend) GetStreamByID(_ context.Context, id store.StreamID) (store.Str
 	}
 	s, ok := b.byID[id]
 	if !ok {
-		return store.Stream{}, errs.New(errs.UnknownStream, "stream with id %s", id)
+		return store.Stream{}, errors.New(errors.UnknownStream, "stream with id %s", id)
 	}
 	return s.info, nil
 }
@@ -255,7 +255,7 @@ func (b *Backend) GetStreamConfig(_ context.Context, name string) (map[string]st
 	}
 	s, ok := b.streams[name]
 	if !ok {
-		return nil, errs.New(errs.UnknownStream, "stream %q", name)
+		return nil, errors.New(errors.UnknownStream, "stream %q", name)
 	}
 	return maps.Clone(s.config), nil
 }
@@ -269,7 +269,7 @@ func (b *Backend) AlterStreamConfig(_ context.Context, name string, ops []store.
 	}
 	s, ok := b.streams[name]
 	if !ok {
-		return nil, errs.New(errs.UnknownStream, "stream %q", name)
+		return nil, errors.New(errors.UnknownStream, "stream %q", name)
 	}
 	if s.config == nil {
 		s.config = map[string]string{}
@@ -338,7 +338,7 @@ func (b *Backend) Read(_ context.Context, ref store.PartitionRef, offset int64, 
 		return store.PartitionData{}, err
 	}
 	if offset < p.start || offset > p.end {
-		return store.PartitionData{}, errs.New(errs.OffsetOutOfRange, "offset %d is outside [%d, %d)", offset, p.start, p.end)
+		return store.PartitionData{}, errors.New(errors.OffsetOutOfRange, "offset %d is outside [%d, %d)", offset, p.start, p.end)
 	}
 	// The batch that holds the offset is returned whole; a reader drops
 	// the records below the offset itself.
@@ -392,7 +392,7 @@ func (b *Backend) OffsetForTimestamp(_ context.Context, ref store.PartitionRef, 
 		}
 		records, err := batch.Records()
 		if err != nil {
-			return 0, 0, false, errs.Wrapf(err, errs.InvalidRecord, "batch at offset %d", batch.BaseOffset)
+			return 0, 0, false, errors.Wrapf(err, errors.InvalidRecord, "batch at offset %d", batch.BaseOffset)
 		}
 		for _, r := range records {
 			if r.Timestamp >= timestamp {
@@ -425,7 +425,7 @@ func (b *Backend) MaxTimestamp(_ context.Context, ref store.PartitionRef) (int64
 	}
 	records, err := latest.Records()
 	if err != nil {
-		return 0, 0, false, errs.Wrapf(err, errs.InvalidRecord, "batch at offset %d", latest.BaseOffset)
+		return 0, 0, false, errors.Wrapf(err, errors.InvalidRecord, "batch at offset %d", latest.BaseOffset)
 	}
 	for _, r := range records {
 		if r.Timestamp == latest.MaxTimestamp {
@@ -433,7 +433,7 @@ func (b *Backend) MaxTimestamp(_ context.Context, ref store.PartitionRef) (int64
 		}
 	}
 	// A batch's header promises a record with its max timestamp.
-	return 0, 0, false, errs.New(errs.InvalidRecord, "batch at offset %d has no record at its max timestamp %d", latest.BaseOffset, latest.MaxTimestamp)
+	return 0, 0, false, errors.New(errors.InvalidRecord, "batch at offset %d has no record at its max timestamp %d", latest.BaseOffset, latest.MaxTimestamp)
 }
 
 // Truncate removes the records below an offset.
@@ -448,7 +448,7 @@ func (b *Backend) Truncate(_ context.Context, ref store.PartitionRef, newLogStar
 		return store.Watermarks{}, err
 	}
 	if newLogStart < 0 || newLogStart > p.end {
-		return store.Watermarks{}, errs.New(errs.OffsetOutOfRange, "log start offset %d is outside the log, which ends at %d", newLogStart, p.end)
+		return store.Watermarks{}, errors.New(errors.OffsetOutOfRange, "log start offset %d is outside the log, which ends at %d", newLogStart, p.end)
 	}
 	// The batches before the cut go. The cut may fall inside the first
 	// batch after it, which is then kept from where the log starts, so
@@ -489,19 +489,19 @@ func (b *Backend) Replace(_ context.Context, ref store.PartitionRef, from, to in
 		return err
 	}
 	if from < p.start || from >= to || to > p.end {
-		return errs.New(errs.InvalidArgument, "range [%d, %d) is not inside the log [%d, %d)", from, to, p.start, p.end)
+		return errors.New(errors.InvalidArgument, "range [%d, %d) is not inside the log [%d, %d)", from, to, p.start, p.end)
 	}
 	// A batch that straddles an end of the range cannot be swapped whole.
 	for _, batch := range p.batches {
 		first, last := batch.BaseOffset, batch.LastOffset()
 		if first < from && last >= from || first < to && last >= to {
-			return errs.New(errs.InvalidArgument, "the batch at [%d, %d] straddles the range [%d, %d)", first, last, from, to)
+			return errors.New(errors.InvalidArgument, "the batch at [%d, %d] straddles the range [%d, %d)", first, last, from, to)
 		}
 	}
 	last := from - 1
 	for _, batch := range batches {
 		if batch.BaseOffset <= last || batch.LastOffset() >= to {
-			return errs.New(errs.InvalidArgument, "the batch at [%d, %d] does not fit in the range [%d, %d) after the batch that ends at %d", batch.BaseOffset, batch.LastOffset(), from, to, last)
+			return errors.New(errors.InvalidArgument, "the batch at [%d, %d] does not fit in the range [%d, %d) after the batch that ends at %d", batch.BaseOffset, batch.LastOffset(), from, to, last)
 		}
 		last = batch.LastOffset()
 	}
@@ -543,7 +543,7 @@ func (b *Backend) AllocateProducerID(_ context.Context) (int64, error) {
 		return 0, err
 	}
 	if b.nextProducerID == math.MaxInt64 {
-		return 0, errs.New(errs.Unavailable, "no producer id is left")
+		return 0, errors.New(errors.Unavailable, "no producer id is left")
 	}
 	id := b.nextProducerID
 	b.nextProducerID++
@@ -561,7 +561,7 @@ func (b *Backend) GetGroup(_ context.Context, name string) (store.GroupRecord, e
 	}
 	rec, ok := b.groups[name]
 	if !ok {
-		return store.GroupRecord{}, errs.New(errs.UnknownGroup, "consumer group %q", name)
+		return store.GroupRecord{}, errors.New(errors.UnknownGroup, "consumer group %q", name)
 	}
 	rec.Detail = bytes.Clone(rec.Detail)
 	return rec, nil
@@ -596,7 +596,7 @@ func (b *Backend) DeleteGroup(_ context.Context, name string) error {
 		return err
 	}
 	if _, ok := b.groups[name]; !ok {
-		return errs.New(errs.UnknownGroup, "consumer group %q", name)
+		return errors.New(errors.UnknownGroup, "consumer group %q", name)
 	}
 	delete(b.groups, name)
 	delete(b.offsets, name)
@@ -628,7 +628,7 @@ func (b *Backend) CommitOffsets(_ context.Context, group string, commits []store
 		return nil, err
 	}
 	if _, ok := b.groups[group]; !ok {
-		return nil, errs.New(errs.UnknownGroup, "consumer group %q", group)
+		return nil, errors.New(errors.UnknownGroup, "consumer group %q", group)
 	}
 	committed, ok := b.offsets[group]
 	if !ok {
@@ -660,7 +660,7 @@ func (b *Backend) FetchOffsets(_ context.Context, group string, partitions []sto
 		return nil, err
 	}
 	if _, ok := b.groups[group]; !ok {
-		return nil, errs.New(errs.UnknownGroup, "consumer group %q", group)
+		return nil, errors.New(errors.UnknownGroup, "consumer group %q", group)
 	}
 	committed := b.offsets[group]
 	out := make(map[store.PartitionRef]store.CommittedOffset, len(partitions))
@@ -702,7 +702,7 @@ func (b *Backend) DeletePrincipal(_ context.Context, name, mechanism string) err
 	}
 	key := principalKey(name, mechanism)
 	if _, ok := b.principals[key]; !ok {
-		return errs.New(errs.UnknownPrincipal, "user %q has no %s credential", name, mechanism)
+		return errors.New(errors.UnknownPrincipal, "user %q has no %s credential", name, mechanism)
 	}
 	delete(b.principals, key)
 	return nil
@@ -717,7 +717,7 @@ func (b *Backend) GetPrincipal(_ context.Context, name, mechanism string) (store
 	}
 	principal, ok := b.principals[principalKey(name, mechanism)]
 	if !ok {
-		return store.PrincipalCredential{}, errs.New(errs.UnknownPrincipal, "user %q has no %s credential", name, mechanism)
+		return store.PrincipalCredential{}, errors.New(errors.UnknownPrincipal, "user %q has no %s credential", name, mechanism)
 	}
 	principal.Credential = bytes.Clone(principal.Credential)
 	return principal, nil

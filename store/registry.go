@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"sync"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 )
 
 // PrincipalCredential is what a user authenticates with.
@@ -72,21 +72,21 @@ func (r *Registry) Register(scheme string, factory Factory) {
 }
 
 // Open returns the backend for the URL's scheme, configured from the URL.
-// It fails with errs.InvalidArgument when the URL cannot be parsed or names
-// no scheme, and with errs.Unsupported when no backend serves the scheme.
+// It fails with errors.InvalidArgument when the URL cannot be parsed or names
+// no scheme, and with errors.Unsupported when no backend serves the scheme.
 func (r *Registry) Open(ctx context.Context, rawURL string) (Store, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, errs.Wrapf(err, errs.InvalidArgument, "storage URL %q", rawURL)
+		return nil, errors.Wrapf(err, errors.InvalidArgument, "storage URL %q", rawURL)
 	}
 	if u.Scheme == "" {
-		return nil, errs.New(errs.InvalidArgument, "storage URL %q names no scheme", rawURL)
+		return nil, errors.New(errors.InvalidArgument, "storage URL %q names no scheme", rawURL)
 	}
 	r.mu.RLock()
 	factory := r.factories[u.Scheme]
 	r.mu.RUnlock()
 	if factory == nil {
-		return nil, errs.New(errs.Unsupported, "no storage backend serves scheme %q", u.Scheme)
+		return nil, errors.New(errors.Unsupported, "no storage backend serves scheme %q", u.Scheme)
 	}
 	return factory(ctx, Options{URL: u})
 }

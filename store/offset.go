@@ -42,7 +42,7 @@ func Uncommitted() CommittedOffset {
 // OffsetStore holds the positions consumer groups commit to partitions.
 type OffsetStore interface {
 	// CommitOffsets stores the group's commits. It fails with
-	// errs.UnknownGroup if the group does not exist. A commit to a
+	// errors.UnknownGroup if the group does not exist. A commit to a
 	// partition that does not exist is not stored, and its error is
 	// returned in its place in the slice; the other commits are stored.
 	CommitOffsets(ctx context.Context, group string, commits []OffsetCommit) ([]error, error)

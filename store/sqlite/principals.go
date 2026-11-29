@@ -3,9 +3,9 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"errors"
+	stderrors "errors"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -23,7 +23,7 @@ func (b *Backend) UpsertPrincipal(ctx context.Context, principal store.Principal
 // DeletePrincipal removes a credential.
 func (b *Backend) DeletePrincipal(ctx context.Context, name, mechanism string) error {
 	return update(ctx, b, func(tx *sql.Tx) error {
-		return exec(ctx, tx, errs.New(errs.UnknownPrincipal, "user %q has no %s credential", name, mechanism),
+		return exec(ctx, tx, errors.New(errors.UnknownPrincipal, "user %q has no %s credential", name, mechanism),
 			`delete from principals where name = ? and mechanism = ?`, name, mechanism)
 	})
 }
@@ -33,8 +33,8 @@ func (b *Backend) GetPrincipal(ctx context.Context, name, mechanism string) (sto
 	principal := store.PrincipalCredential{Name: name, Mechanism: mechanism}
 	err := query(ctx, b, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx, `select credential from principals where name = ? and mechanism = ?`, name, mechanism).Scan(&principal.Credential)
-		if errors.Is(err, sql.ErrNoRows) {
-			return errs.New(errs.UnknownPrincipal, "user %q has no %s credential", name, mechanism)
+		if stderrors.Is(err, sql.ErrNoRows) {
+			return errors.New(errors.UnknownPrincipal, "user %q has no %s credential", name, mechanism)
 		}
 		return wrap(err)
 	})
@@ -66,7 +66,7 @@ func (b *Backend) MetaGet(ctx context.Context, key string) (string, error) {
 	return read(ctx, b, func(tx *sql.Tx) (string, error) {
 		var value string
 		err := tx.QueryRowContext(ctx, `select value from meta where key = ?`, key).Scan(&value)
-		if errors.Is(err, sql.ErrNoRows) {
+		if stderrors.Is(err, sql.ErrNoRows) {
 			return "", nil
 		}
 		return value, wrap(err)

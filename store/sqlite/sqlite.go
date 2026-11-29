@@ -30,7 +30,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"errors"
+	stderrors "errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -42,7 +42,7 @@ import (
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -92,7 +92,7 @@ func parseOptions(u *url.URL) (options, string, error) {
 	path := u.Opaque
 	if path == "" {
 		if u.Host != "" {
-			return opt, "", errs.New(errs.InvalidArgument, "the SQLite URL names the host %q; write the path after sqlite: without //, as in sqlite:data/riverstream.db", u.Host)
+			return opt, "", errors.New(errors.InvalidArgument, "the SQLite URL names the host %q; write the path after sqlite: without //, as in sqlite:data/riverstream.db", u.Host)
 		}
 		path = u.Path
 		// In sqlite:///D:/data, the slash is part of the URL form and
@@ -102,18 +102,18 @@ func parseOptions(u *url.URL) (options, string, error) {
 		}
 	}
 	if path == "" {
-		return opt, "", errs.New(errs.InvalidArgument, "the SQLite URL names no database")
+		return opt, "", errors.New(errors.InvalidArgument, "the SQLite URL names no database")
 	}
 	for key, values := range u.Query() {
 		if len(values) != 1 {
-			return opt, "", errs.New(errs.InvalidArgument, "SQLite option %q is given %d times", key, len(values))
+			return opt, "", errors.New(errors.InvalidArgument, "SQLite option %q is given %d times", key, len(values))
 		}
 		var err error
 		switch key {
 		case "busy_timeout":
 			opt.busyTimeout, err = time.ParseDuration(values[0])
 			if err == nil && opt.busyTimeout <= 0 {
-				err = errs.New(errs.InvalidArgument, "it is %s, and must be positive", values[0])
+				err = errors.New(errors.InvalidArgument, "it is %s, and must be positive", values[0])
 			}
 		case "synchronous":
 			opt.synchronous, err = parseChoice(values[0], synchronousLevels)
@@ -121,14 +121,14 @@ func parseOptions(u *url.URL) (options, string, error) {
 			var n int
 			n, err = strconv.Atoi(values[0])
 			if err == nil && n < 1 {
-				err = errs.New(errs.InvalidArgument, "it is %d, and must be at least 1", n)
+				err = errors.New(errors.InvalidArgument, "it is %d, and must be at least 1", n)
 			}
 			opt.maxOpenConns = n
 		default:
-			err = errs.New(errs.InvalidArgument, "it is not an option; the options are busy_timeout, synchronous and max_open_conns")
+			err = errors.New(errors.InvalidArgument, "it is not an option; the options are busy_timeout, synchronous and max_open_conns")
 		}
 		if err != nil {
-			return opt, "", errs.Wrapf(err, errs.InvalidArgument, "SQLite option %q", key)
+			return opt, "", errors.Wrapf(err, errors.InvalidArgument, "SQLite option %q", key)
 		}
 	}
 	if path == memory {
@@ -146,7 +146,7 @@ func parseChoice(value string, choices []string) (string, error) {
 			return value, nil
 		}
 	}
-	return "", errs.New(errs.InvalidArgument, "it is %q, and must be one of %s", value, strings.Join(choices, ", "))
+	return "", errors.New(errors.InvalidArgument, "it is %q, and must be one of %s", value, strings.Join(choices, ", "))
 }
 
 // isDrivePath reports whether a path starts with a Windows drive letter and
@@ -188,13 +188,13 @@ func open(ctx context.Context, path string, opt options) (*Backend, error) {
 			path = abs
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return nil, errs.Wrapf(err, errs.Unavailable, "create the directory of %s", path)
+			return nil, errors.Wrapf(err, errors.Unavailable, "create the directory of %s", path)
 		}
 	}
 	dsn := dsn(path, opt)
 	writes, err := openPool(dsn, 1)
 	if err != nil {
-		return nil, errs.Wrapf(err, errs.Unavailable, "open %s", path)
+		return nil, errors.Wrapf(err, errors.Unavailable, "open %s", path)
 	}
 	b := &Backend{writes: writes, reads: writes, memory: isMemory, dir: memory}
 	if !isMemory {
@@ -203,7 +203,7 @@ func open(ctx context.Context, path string, opt options) (*Backend, error) {
 		// queue behind a write, and a write never behind them.
 		if b.reads, err = openPool(dsn, opt.maxOpenConns); err != nil {
 			_ = writes.Close()
-			return nil, errs.Wrapf(err, errs.Unavailable, "open %s for reading", path)
+			return nil, errors.Wrapf(err, errors.Unavailable, "open %s for reading", path)
 		}
 	}
 	if err := b.migrate(ctx); err != nil {
@@ -281,7 +281,7 @@ func (b *Backend) Close() error {
 	_, _ = b.writes.Exec(`pragma wal_checkpoint(truncate)`)
 	err := b.writes.Close()
 	if b.reads != b.writes {
-		err = errors.Join(err, b.reads.Close())
+		err = stderrors.Join(err, b.reads.Close())
 	}
 	return wrap(err)
 }
@@ -293,10 +293,10 @@ func wrap(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case stderrors.Is(err, context.Canceled), stderrors.Is(err, context.DeadlineExceeded):
 		return err
 	default:
-		return errs.Wrap(err, errs.Unavailable)
+		return errors.Wrap(err, errors.Unavailable)
 	}
 }
 

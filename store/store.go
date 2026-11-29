@@ -41,11 +41,11 @@ type (
 		// earlier credential for the same mechanism.
 		UpsertPrincipal(ctx context.Context, principal PrincipalCredential) error
 		// DeletePrincipal removes the user's credential for the
-		// mechanism. It fails with errs.UnknownPrincipal if there is
+		// mechanism. It fails with errors.UnknownPrincipal if there is
 		// none.
 		DeletePrincipal(ctx context.Context, name, mechanism string) error
 		// GetPrincipal returns the user's credential for the mechanism,
-		// or errs.UnknownPrincipal if there is none.
+		// or errors.UnknownPrincipal if there is none.
 		GetPrincipal(ctx context.Context, name, mechanism string) (PrincipalCredential, error)
 		// ListPrincipals returns every credential.
 		ListPrincipals(ctx context.Context) ([]PrincipalCredential, error)

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -65,16 +65,16 @@ func testOffsets(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("CommitNeedsAGroup", func(t *testing.T) {
 		s := open(t)
 		_, err := s.CommitOffsets(ctx, "nobody", []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders", Partition: 0}, Offset: 1}})
-		wantCode(t, err, errs.UnknownGroup)
+		wantCode(t, err, errors.UnknownGroup)
 		_, err = s.FetchOffsets(ctx, "nobody", nil)
-		wantCode(t, err, errs.UnknownGroup)
+		wantCode(t, err, errors.UnknownGroup)
 	})
 
 	t.Run("CommitAndFetch", func(t *testing.T) {
 		f := newOffsetFixture(t, open)
 		// The commits to a missing stream and to a missing partition
 		// fail on their own; the others are stored.
-		f.commit(t, nil, nil, errs.UnknownStream, errs.UnknownPartition)
+		f.commit(t, nil, nil, errors.UnknownStream, errors.UnknownPartition)
 
 		got, err := f.s.FetchOffsets(ctx, "workers", []store.PartitionRef{f.orders[0], f.orders[1], f.clicks})
 		wantNoError(t, err)
@@ -111,11 +111,11 @@ func testOffsets(t *testing.T, open func(*testing.T) store.Store) {
 
 	t.Run("DeleteGroupRemovesItsOffsets", func(t *testing.T) {
 		f := newOffsetFixture(t, open)
-		f.commit(t, nil, nil, errs.UnknownStream, errs.UnknownPartition)
+		f.commit(t, nil, nil, errors.UnknownStream, errors.UnknownPartition)
 		wantNoError(t, f.s.DeleteGroup(ctx, "workers"))
 
 		_, err := f.s.FetchOffsets(ctx, "workers", nil)
-		wantCode(t, err, errs.UnknownGroup)
+		wantCode(t, err, errors.UnknownGroup)
 
 		// A group created under the same name starts without offsets.
 		_, err = f.s.PutGroup(ctx, store.GroupRecord{Name: "workers"}, 0)

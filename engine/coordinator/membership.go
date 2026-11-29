@@ -3,10 +3,10 @@ package coordinator
 import (
 	"bytes"
 	"context"
-	"errors"
+	stderrors "errors"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 )
 
 // Member is a member of a group as a join hands it to the leader: its id,
@@ -85,7 +85,7 @@ type JoinResult struct {
 // and tells the member whether it is the generation's leader.
 //
 // A new member may be given an id and told to come back with it, with
-// errs.MemberIDRequired, when the request says its protocol allows that.
+// errors.MemberIDRequired, when the request says its protocol allows that.
 func (c *Coordinator) Join(ctx context.Context, req JoinRequest) JoinResult {
 	g, err := c.enter(ctx, req.Group, true)
 	if err != nil {
@@ -97,11 +97,11 @@ func (c *Coordinator) Join(ctx context.Context, req JoinRequest) JoinResult {
 
 	switch {
 	case req.SessionTimeout < c.cfg.MinSessionTimeout || req.SessionTimeout > c.cfg.MaxSessionTimeout:
-		return JoinResult{Err: errs.New(errs.InvalidSessionTimeout, "%s, and it must be between %s and %s", req.SessionTimeout, c.cfg.MinSessionTimeout, c.cfg.MaxSessionTimeout)}
+		return JoinResult{Err: errors.New(errors.InvalidSessionTimeout, "%s, and it must be between %s and %s", req.SessionTimeout, c.cfg.MinSessionTimeout, c.cfg.MaxSessionTimeout)}
 	case len(req.Protocols) == 0:
-		return JoinResult{Err: errs.New(errs.InvalidArgument, "the member brings no protocol")}
+		return JoinResult{Err: errors.New(errors.InvalidArgument, "the member brings no protocol")}
 	case g.st.ProtocolType != "" && g.st.ProtocolType != req.ProtocolType:
-		return JoinResult{Err: errs.New(errs.InconsistentProtocol, "the group runs %q, and the member speaks %q", g.st.ProtocolType, req.ProtocolType)}
+		return JoinResult{Err: errors.New(errors.InconsistentProtocol, "the group runs %q, and the member speaks %q", g.st.ProtocolType, req.ProtocolType)}
 	}
 
 	// A static member is the member its instance already is.
@@ -121,7 +121,7 @@ func (c *Coordinator) Join(ctx context.Context, req JoinRequest) JoinResult {
 			// under the id it had.
 			req.MemberID = known.ID
 		case req.MemberID != known.ID:
-			return JoinResult{Err: errs.New(errs.FencedInstance, "instance %q is member %q, and not member %q", req.InstanceID, known.ID, req.MemberID)}
+			return JoinResult{Err: errors.New(errors.FencedInstance, "instance %q is member %q, and not member %q", req.InstanceID, known.ID, req.MemberID)}
 		}
 	}
 
@@ -137,7 +137,7 @@ func (c *Coordinator) Join(ctx context.Context, req JoinRequest) JoinResult {
 	if m == nil {
 		// The id is one the group gave, if it is one it is waiting for.
 		if given && !g.st.pending(req.MemberID) {
-			return JoinResult{Err: errs.New(errs.UnknownMember, "member %q is not of the group", req.MemberID)}
+			return JoinResult{Err: errors.New(errors.UnknownMember, "member %q is not of the group", req.MemberID)}
 		}
 		m = &member{ID: req.MemberID, InstanceID: req.InstanceID}
 		g.st.add(m)
@@ -178,7 +178,7 @@ func (c *Coordinator) Join(ctx context.Context, req JoinRequest) JoinResult {
 		if m := g.st.member(req.MemberID); m != nil {
 			return g.joinResult(m)
 		}
-		return JoinResult{Err: errs.Bare(errs.InconsistentProtocol)}
+		return JoinResult{Err: errors.Bare(errors.InconsistentProtocol)}
 	}
 	// The group is waiting for other members. The request waits with it.
 	w := &waiter{member: req.MemberID}
@@ -206,7 +206,7 @@ func (c *Coordinator) admit(ctx context.Context, g *group, req JoinRequest, now 
 		return JoinResult{Err: err}
 	}
 	c.look(ctx, g, now)
-	return JoinResult{MemberID: req.MemberID, Err: errs.Bare(errs.MemberIDRequired)}
+	return JoinResult{MemberID: req.MemberID, Err: errors.Bare(errors.MemberIDRequired)}
 }
 
 // takeFrom makes the member over from what the request says of it: where it
@@ -249,7 +249,7 @@ type SyncResult struct {
 
 // Sync has a member sync: the leader hands in its assignments, and every
 // member waits for them and gets its own. It fails with
-// errs.RebalanceInProgress when the group is gathering its members again.
+// errors.RebalanceInProgress when the group is gathering its members again.
 func (c *Coordinator) Sync(ctx context.Context, req SyncRequest) SyncResult {
 	g, err := c.enter(ctx, req.Group, false)
 	if err != nil {
@@ -262,11 +262,11 @@ func (c *Coordinator) Sync(ctx context.Context, req SyncRequest) SyncResult {
 	m := g.st.member(req.MemberID)
 	switch {
 	case m == nil:
-		return SyncResult{Err: errs.New(errs.UnknownMember, "member %q is not of the group", req.MemberID)}
+		return SyncResult{Err: errors.New(errors.UnknownMember, "member %q is not of the group", req.MemberID)}
 	case req.InstanceID != "" && req.InstanceID != m.InstanceID:
-		return SyncResult{Err: errs.New(errs.FencedInstance, "member %q is not instance %q", req.MemberID, req.InstanceID)}
+		return SyncResult{Err: errors.New(errors.FencedInstance, "member %q is not instance %q", req.MemberID, req.InstanceID)}
 	case req.Generation != g.st.Generation:
-		return SyncResult{Err: errs.New(errs.IllegalGeneration, "generation %d, where the group is at %d", req.Generation, g.st.Generation)}
+		return SyncResult{Err: errors.New(errors.IllegalGeneration, "generation %d, where the group is at %d", req.Generation, g.st.Generation)}
 	}
 	m.lastHeartbeat = now
 	switch g.st.State {
@@ -275,7 +275,7 @@ func (c *Coordinator) Sync(ctx context.Context, req SyncRequest) SyncResult {
 		// assignment it already has.
 		return g.syncResult(m)
 	case PreparingRebalance:
-		return SyncResult{Err: errs.Bare(errs.RebalanceInProgress)}
+		return SyncResult{Err: errors.Bare(errors.RebalanceInProgress)}
 	}
 
 	// The group is waiting for its assignments. The leader's sync brings
@@ -307,7 +307,7 @@ type HeartbeatRequest struct {
 }
 
 // Heartbeat records that a member is still in the group. It fails with
-// errs.RebalanceInProgress while the group is gathering its members, which
+// errors.RebalanceInProgress while the group is gathering its members, which
 // tells the member to join again.
 func (c *Coordinator) Heartbeat(ctx context.Context, req HeartbeatRequest) error {
 	g, err := c.enter(ctx, req.Group, false)
@@ -321,16 +321,16 @@ func (c *Coordinator) Heartbeat(ctx context.Context, req HeartbeatRequest) error
 	m := g.st.member(req.MemberID)
 	switch {
 	case m == nil:
-		return errs.New(errs.UnknownMember, "member %q is not of the group", req.MemberID)
+		return errors.New(errors.UnknownMember, "member %q is not of the group", req.MemberID)
 	case req.InstanceID != "" && req.InstanceID != m.InstanceID:
-		return errs.New(errs.FencedInstance, "member %q is not instance %q", req.MemberID, req.InstanceID)
+		return errors.New(errors.FencedInstance, "member %q is not instance %q", req.MemberID, req.InstanceID)
 	case req.Generation != g.st.Generation:
-		return errs.New(errs.IllegalGeneration, "generation %d, where the group is at %d", req.Generation, g.st.Generation)
+		return errors.New(errors.IllegalGeneration, "generation %d, where the group is at %d", req.Generation, g.st.Generation)
 	}
 	m.lastHeartbeat = now
 	c.arm(g, now)
 	if g.st.State == PreparingRebalance {
-		return errs.Bare(errs.RebalanceInProgress)
+		return errors.Bare(errors.RebalanceInProgress)
 	}
 	return nil
 }
@@ -339,8 +339,8 @@ func (c *Coordinator) Heartbeat(ctx context.Context, req HeartbeatRequest) error
 // group that is not there has no member, and that is what a member of it is
 // told: it is what has it join again, as a group gone is one to rejoin.
 func noGroup(err error) error {
-	if errors.Is(err, errs.UnknownGroup) {
-		return errs.Bare(errs.UnknownMember)
+	if stderrors.Is(err, errors.UnknownGroup) {
+		return errors.Bare(errors.UnknownMember)
 	}
 	return err
 }
@@ -388,9 +388,9 @@ func (c *Coordinator) Leave(ctx context.Context, req LeaveRequest) []LeaveResult
 		m := g.st.member(leaving.MemberID)
 		switch {
 		case m == nil:
-			result.Err = errs.New(errs.UnknownMember, "member %q is not of the group", leaving.MemberID)
+			result.Err = errors.New(errors.UnknownMember, "member %q is not of the group", leaving.MemberID)
 		case leaving.InstanceID != "" && leaving.InstanceID != m.InstanceID:
-			result.Err = errs.New(errs.FencedInstance, "member %q is not instance %q", leaving.MemberID, leaving.InstanceID)
+			result.Err = errors.New(errors.FencedInstance, "member %q is not instance %q", leaving.MemberID, leaving.InstanceID)
 		default:
 			g.st.remove(m.ID)
 			left = true
@@ -400,7 +400,7 @@ func (c *Coordinator) Leave(ctx context.Context, req LeaveRequest) []LeaveResult
 	if left {
 		switch {
 		case len(g.st.Members) == 0:
-			g.st.toEmpty()
+			g.st.toEmpty(now)
 		case g.st.State != PreparingRebalance:
 			// A settled group, or one waiting for assignments,
 			// has to gather again. One already gathering goes on

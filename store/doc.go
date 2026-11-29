@@ -15,7 +15,7 @@
 // and it uses the version on a group record to detect that state changed
 // between a read and a write.
 //
-// A backend fails with the codes in package errs. An I/O failure is wrapped
-// in errs.Unavailable; a request the engine should not have made, such as an
+// A backend fails with the codes in package errors. An I/O failure is wrapped
+// in errors.Unavailable; a request the engine should not have made, such as an
 // offset outside the log, gets the code that names it.
 package store

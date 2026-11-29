@@ -1,4 +1,4 @@
-// Package errs defines the error codes the engine and the storage backends
+// Package errors defines the error codes the engine and the storage backends
 // fail with.
 //
 // The engine reports failures as a Code, which names what went wrong in the
@@ -9,10 +9,10 @@
 //
 // Errors are created with New or Wrap and tested with errors.Is:
 //
-//	if errors.Is(err, errs.UnknownStream) {
+//	if errors.Is(err, errors.UnknownStream) {
 //		// The stream does not exist.
 //	}
 //
 // A new code must be added to the list in code.go and given a name there. A
 // test in each protocol adapter checks that the adapter maps every code.
-package errs
+package errors

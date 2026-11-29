@@ -2,13 +2,13 @@ package coordinator
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 	"github.com/riverpondlabs/riverstream/store/mem"
 )
@@ -225,10 +225,10 @@ func TestANewMemberStartsANewRound(t *testing.T) {
 		start := time.Now()
 		b := joining(ctx, c, joinOf("g", "b", "range"))
 		synctest.Wait() // b has joined, and is waiting for a.
-		if err := c.Heartbeat(ctx, HeartbeatRequest{Group: "g", MemberID: "a", Generation: 1}); !errors.Is(err, errs.RebalanceInProgress) {
+		if err := c.Heartbeat(ctx, HeartbeatRequest{Group: "g", MemberID: "a", Generation: 1}); !stderrors.Is(err, errors.RebalanceInProgress) {
 			t.Fatalf("the heartbeat of a settled member while another joins: err = %v, want RebalanceInProgress", err)
 		}
-		if got := c.Sync(ctx, SyncRequest{Group: "g", MemberID: "a", Generation: 1}); !errors.Is(got.Err, errs.RebalanceInProgress) {
+		if got := c.Sync(ctx, SyncRequest{Group: "g", MemberID: "a", Generation: 1}); !stderrors.Is(got.Err, errors.RebalanceInProgress) {
 			t.Errorf("a sync while the group gathers again: err = %v, want RebalanceInProgress", got.Err)
 		}
 		// A member may still commit in the generation it is in while the
@@ -256,7 +256,7 @@ func TestANewMemberStartsANewRound(t *testing.T) {
 		// While the group waits for assignments, nothing may be
 		// committed: what was read is being assigned again.
 		committed := c.Commit(ctx, CommitRequest{Group: "g", MemberID: "a", Generation: 2, Commits: []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders", Partition: 0}, Offset: 1}}})
-		if !errors.Is(committed[0].Err, errs.RebalanceInProgress) {
+		if !stderrors.Is(committed[0].Err, errors.RebalanceInProgress) {
 			t.Errorf("a commit while the group waits for assignments: err = %v, want RebalanceInProgress", committed[0].Err)
 		}
 		synctest.Wait()
@@ -269,10 +269,10 @@ func TestAMemberThatLeaves(t *testing.T) {
 		c, _ := newCoordinator(t, Config{})
 		settle(ctx, t, c, "g", "a", "b")
 
-		if left := c.Leave(ctx, LeaveRequest{Group: "g", Members: []LeavingMember{{MemberID: "a"}, {MemberID: "nobody"}}}); left[0].Err != nil || !errors.Is(left[1].Err, errs.UnknownMember) {
+		if left := c.Leave(ctx, LeaveRequest{Group: "g", Members: []LeavingMember{{MemberID: "a"}, {MemberID: "nobody"}}}); left[0].Err != nil || !stderrors.Is(left[1].Err, errors.UnknownMember) {
 			t.Errorf("leaving = %+v, want a gone and nobody unknown", left)
 		}
-		if err := c.Heartbeat(ctx, HeartbeatRequest{Group: "g", MemberID: "b", Generation: 1}); !errors.Is(err, errs.RebalanceInProgress) {
+		if err := c.Heartbeat(ctx, HeartbeatRequest{Group: "g", MemberID: "b", Generation: 1}); !stderrors.Is(err, errors.RebalanceInProgress) {
 			t.Fatalf("the heartbeat of the member left: err = %v, want RebalanceInProgress", err)
 		}
 		rb := <-joining(ctx, c, joinOf("g", "b", "range"))
@@ -312,7 +312,7 @@ func TestAMemberThatIsNotHeardFromLeaves(t *testing.T) {
 		}
 		// Past it, b is gone and the group gathers again, which a is told.
 		time.Sleep(6 * time.Second)
-		if err := beat(); !errors.Is(err, errs.RebalanceInProgress) {
+		if err := beat(); !stderrors.Is(err, errors.RebalanceInProgress) {
 			t.Fatalf("a's heartbeat after b's session ended: err = %v, want RebalanceInProgress", err)
 		}
 		ra := <-joining(ctx, c, joinOf("g", "a", "range"))
@@ -320,7 +320,7 @@ func TestAMemberThatIsNotHeardFromLeaves(t *testing.T) {
 		if len(ra.Members) != 1 {
 			t.Errorf("a was given %+v, want a's subscription alone", ra.Members)
 		}
-		if err := c.Heartbeat(ctx, HeartbeatRequest{Group: "g", MemberID: "b", Generation: 1}); !errors.Is(err, errs.UnknownMember) {
+		if err := c.Heartbeat(ctx, HeartbeatRequest{Group: "g", MemberID: "b", Generation: 1}); !stderrors.Is(err, errors.UnknownMember) {
 			t.Errorf("b's heartbeat: err = %v, want UnknownMember", err)
 		}
 		synctest.Wait()
@@ -374,7 +374,7 @@ func TestALeaderThatNeverSyncs(t *testing.T) {
 		if elapsed := time.Since(start); elapsed != rebalance {
 			t.Errorf("the follower's sync waited %v, want the rebalance timeout %v", elapsed, rebalance)
 		}
-		if !errors.Is(got.Err, errs.RebalanceInProgress) {
+		if !stderrors.Is(got.Err, errors.RebalanceInProgress) {
 			t.Errorf("the follower's sync = %+v, want RebalanceInProgress once the leader's time ran out", got)
 		}
 		// The leader is out of the group, and the follower has it to
@@ -405,7 +405,7 @@ func TestANewMemberMayBeToldItsIDFirst(t *testing.T) {
 		if elapsed := time.Since(start); elapsed != 0 {
 			t.Errorf("being told its id took %v", elapsed)
 		}
-		if !errors.Is(r.Err, errs.MemberIDRequired) || r.MemberID != "newbie" {
+		if !stderrors.Is(r.Err, errors.MemberIDRequired) || r.MemberID != "newbie" {
 			t.Errorf("the first join = %+v, want MemberIDRequired and an id of its own", r)
 		}
 		if d := stateOf(ctx, c, "g"); d.State != PreparingRebalance {
@@ -464,18 +464,18 @@ func TestAStaticMemberKeepsItsPlace(t *testing.T) {
 		// it names. A member that is in it, and names an instance that is
 		// not its own, is fenced. So is a join that names the instance
 		// with another member's id.
-		if err := c.Heartbeat(ctx, HeartbeatRequest{Group: "g", MemberID: "somebody-else", InstanceID: "instance-a", Generation: 1}); !errors.Is(err, errs.UnknownMember) {
+		if err := c.Heartbeat(ctx, HeartbeatRequest{Group: "g", MemberID: "somebody-else", InstanceID: "instance-a", Generation: 1}); !stderrors.Is(err, errors.UnknownMember) {
 			t.Errorf("a heartbeat of a member that is not there: err = %v, want UnknownMember", err)
 		}
-		if err := c.Heartbeat(ctx, HeartbeatRequest{Group: "g", MemberID: r.MemberID, InstanceID: "instance-b", Generation: 1}); !errors.Is(err, errs.FencedInstance) {
+		if err := c.Heartbeat(ctx, HeartbeatRequest{Group: "g", MemberID: r.MemberID, InstanceID: "instance-b", Generation: 1}); !stderrors.Is(err, errors.FencedInstance) {
 			t.Errorf("a heartbeat under another instance: err = %v, want FencedInstance", err)
 		}
 		other := joinOf("g", "somebody-else", "range")
 		other.InstanceID, other.MemberID = "instance-a", "somebody-else"
-		if got := c.Join(ctx, other); !errors.Is(got.Err, errs.FencedInstance) {
+		if got := c.Join(ctx, other); !stderrors.Is(got.Err, errors.FencedInstance) {
 			t.Errorf("a join under another member's instance: err = %v, want FencedInstance", got.Err)
 		}
-		if got := c.Sync(ctx, SyncRequest{Group: "g", MemberID: r.MemberID, InstanceID: "instance-b", Generation: 1}); !errors.Is(got.Err, errs.FencedInstance) {
+		if got := c.Sync(ctx, SyncRequest{Group: "g", MemberID: r.MemberID, InstanceID: "instance-b", Generation: 1}); !stderrors.Is(got.Err, errors.FencedInstance) {
 			t.Errorf("a sync under another instance: err = %v, want FencedInstance", got.Err)
 		}
 		// The member itself is still in, under its own id.
@@ -517,7 +517,7 @@ func TestTheLeaderChoosesAProtocolEveryoneHas(t *testing.T) {
 		x := joining(ctx, c, joinOf("h", "x", "range"))
 		y := joining(ctx, c, joinOf("h", "y", "sticky"))
 		rx, ry := <-x, <-y
-		if !errors.Is(rx.Err, errs.InconsistentProtocol) || !errors.Is(ry.Err, errs.InconsistentProtocol) {
+		if !stderrors.Is(rx.Err, errors.InconsistentProtocol) || !stderrors.Is(ry.Err, errors.InconsistentProtocol) {
 			t.Errorf("joins with nothing in common = %+v and %+v, want InconsistentProtocol", rx, ry)
 		}
 		if d := stateOf(ctx, c, "h"); d.State != Empty {
@@ -552,73 +552,73 @@ func TestRequestsThatAreRefused(t *testing.T) {
 		cases := []struct {
 			name string
 			call func() error
-			want errs.Code
+			want errors.Code
 		}{
 			{"a heartbeat of a member that is not there", func() error {
 				return c.Heartbeat(ctx, HeartbeatRequest{Group: "g", MemberID: "nobody", Generation: generation})
-			}, errs.UnknownMember},
+			}, errors.UnknownMember},
 			{"a heartbeat of a group that is not there", func() error {
 				return c.Heartbeat(ctx, HeartbeatRequest{Group: "missing", MemberID: "a", Generation: generation})
-			}, errs.UnknownMember},
+			}, errors.UnknownMember},
 			{"a sync of a group that is not there", func() error {
 				return c.Sync(ctx, SyncRequest{Group: "missing", MemberID: "a", Generation: generation}).Err
-			}, errs.UnknownMember},
+			}, errors.UnknownMember},
 			{"a commit of a member of a group that is not there", func() error {
 				return c.Commit(ctx, CommitRequest{Group: "missing", MemberID: "a", Generation: generation, Commits: []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders"}, Offset: 1}}})[0].Err
-			}, errs.UnknownMember},
+			}, errors.UnknownMember},
 			{"leaving a group that is not there", func() error {
 				return c.Leave(ctx, LeaveRequest{Group: "missing", Members: []LeavingMember{{MemberID: "a"}}})[0].Err
-			}, errs.UnknownMember},
+			}, errors.UnknownMember},
 			{"a heartbeat of another generation", func() error {
 				return c.Heartbeat(ctx, HeartbeatRequest{Group: "g", MemberID: "a", Generation: generation + 1})
-			}, errs.IllegalGeneration},
+			}, errors.IllegalGeneration},
 			{"a sync of a member that is not there", func() error {
 				return c.Sync(ctx, SyncRequest{Group: "g", MemberID: "nobody", Generation: generation}).Err
-			}, errs.UnknownMember},
+			}, errors.UnknownMember},
 			{"a sync of another generation", func() error {
 				return c.Sync(ctx, SyncRequest{Group: "g", MemberID: "b", Generation: generation - 1}).Err
-			}, errs.IllegalGeneration},
+			}, errors.IllegalGeneration},
 			{"a join with no protocol", func() error {
 				req := joinOf("g", "c")
 				return c.Join(ctx, req).Err
-			}, errs.InvalidArgument},
+			}, errors.InvalidArgument},
 			{"a join with a session timeout too short", func() error {
 				req := joinOf("g", "c", "range")
 				req.SessionTimeout = time.Second
 				return c.Join(ctx, req).Err
-			}, errs.InvalidSessionTimeout},
+			}, errors.InvalidSessionTimeout},
 			{"a join with a session timeout too long", func() error {
 				req := joinOf("g", "c", "range")
 				req.SessionTimeout = time.Hour
 				return c.Join(ctx, req).Err
-			}, errs.InvalidSessionTimeout},
+			}, errors.InvalidSessionTimeout},
 			{"a join of another kind of group", func() error {
 				req := joinOf("g", "c", "range")
 				req.ProtocolType = "connect"
 				return c.Join(ctx, req).Err
-			}, errs.InconsistentProtocol},
+			}, errors.InconsistentProtocol},
 			{"a commit by a member that is not there", func() error {
 				return c.Commit(ctx, CommitRequest{Group: "g", MemberID: "nobody", Generation: generation, Commits: []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders"}, Offset: 1}}})[0].Err
-			}, errs.UnknownMember},
+			}, errors.UnknownMember},
 			{"a commit of another generation", func() error {
 				return c.Commit(ctx, CommitRequest{Group: "g", MemberID: "a", Generation: generation + 1, Commits: []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders"}, Offset: 1}}})[0].Err
-			}, errs.IllegalGeneration},
+			}, errors.IllegalGeneration},
 			{"a commit of a note too long", func() error {
 				note := strings.Repeat("n", kafkaMaxOffsetMetadata+1)
 				return c.Commit(ctx, CommitRequest{Group: "g", MemberID: "a", Generation: generation, Commits: []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders"}, Offset: 1, Metadata: &note}}})[0].Err
-			}, errs.OffsetMetadataTooLarge},
+			}, errors.OffsetMetadataTooLarge},
 			{"a commit by someone who is not of a group that has members", func() error {
 				return c.Commit(ctx, CommitRequest{Group: "g", Generation: -1, Commits: []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders"}, Offset: 1}}})[0].Err
-			}, errs.UnknownMember},
+			}, errors.UnknownMember},
 			{"a join with an id the group never gave", func() error {
 				req := joinOf("g", "made-up", "range")
 				req.MemberID = "made-up"
 				return c.Join(ctx, req).Err
-			}, errs.UnknownMember},
+			}, errors.UnknownMember},
 		}
 		// A bubble holds no subtests, so every case reports in its message.
 		for _, tc := range cases {
-			if err := tc.call(); !errors.Is(err, tc.want) {
+			if err := tc.call(); !stderrors.Is(err, tc.want) {
 				t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
 			}
 		}
@@ -648,7 +648,7 @@ func TestCommittedPositions(t *testing.T) {
 			{Partition: orders7, Offset: 1},
 			{Partition: store.PartitionRef{Stream: "missing", Partition: 0}, Offset: 1},
 		}})
-		if results[0].Err != nil || !errors.Is(results[1].Err, errs.UnknownPartition) || !errors.Is(results[2].Err, errs.UnknownStream) {
+		if results[0].Err != nil || !stderrors.Is(results[1].Err, errors.UnknownPartition) || !stderrors.Is(results[2].Err, errors.UnknownStream) {
 			t.Errorf("the commits came back as %+v", results)
 		}
 		committed, err := c.FetchOffsets(ctx, "g", []store.PartitionRef{orders0, {Stream: "orders", Partition: 1}})
@@ -702,7 +702,7 @@ func TestListAndDescribe(t *testing.T) {
 		if err != nil || len(empty) != 1 || empty[0].Name != "plain" {
 			t.Errorf("List of the empty groups = %+v, %v; want plain", empty, err)
 		}
-		if deleted := c.Delete(ctx, []string{"g", "missing"}); !errors.Is(deleted[0].Err, errs.GroupNotEmpty) || !errors.Is(deleted[1].Err, errs.UnknownGroup) {
+		if deleted := c.Delete(ctx, []string{"g", "missing"}); !stderrors.Is(deleted[0].Err, errors.GroupNotEmpty) || !stderrors.Is(deleted[1].Err, errors.UnknownGroup) {
 			t.Errorf("Delete = %+v, want GroupNotEmpty and UnknownGroup", deleted)
 		}
 		synctest.Wait()
@@ -749,7 +749,7 @@ func TestAJoinEndsWhenTheContextEnds(t *testing.T) {
 		if elapsed := time.Since(start); elapsed != 0 {
 			t.Errorf("the join ended %v after the context did", elapsed)
 		}
-		if !errors.Is(r.Err, context.Canceled) {
+		if !stderrors.Is(r.Err, context.Canceled) {
 			t.Errorf("the join came back as %+v, want the context's error", r)
 		}
 		// The member is none the less in the group, where the round goes
@@ -784,4 +784,216 @@ func TestNewTakesDefaultsAndRefusesNonsense(t *testing.T) {
 func withoutLogger(c Config) Config {
 	c.Logger = nil
 	return c
+}
+
+// TestCloseReleasesHeldRequests has Close answer a join that is waiting for
+// other members, and stop the group's timer so that nothing is written to a
+// backend the broker is closing.
+func TestCloseReleasesHeldRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, backend := newCoordinator(t, Config{})
+		ctx := context.Background()
+
+		// A member joins a group with nobody else in it, which holds
+		// the request for the initial delay.
+		answer := joining(ctx, c, joinOf("g", "a", "p"))
+		synctest.Wait()
+		select {
+		case got := <-answer:
+			t.Fatalf("the join was answered before Close: %+v", got)
+		default:
+		}
+
+		c.Close()
+		synctest.Wait()
+
+		got := <-answer
+		if !stderrors.Is(got.Err, errors.Unavailable) {
+			t.Errorf("after Close the held join answered %v, want unavailable", got.Err)
+		}
+		// The group is forgotten, so nothing holds the state Close left.
+		c.mu.Lock()
+		left := len(c.byName)
+		c.mu.Unlock()
+		if left != 0 {
+			t.Errorf("after Close %d groups are still held", left)
+		}
+		// A request after Close finds the group where the backend kept
+		// it, which is what a restart does: Close loses nothing.
+		if _, err := c.load(ctx, "g", false); err != nil {
+			t.Errorf("a group Close forgot is not read back from the backend: %v", err)
+		}
+		// Close is safe more than once.
+		c.Close()
+		_ = backend
+	})
+}
+
+// TestCloseStopsTheTimer has Close stop a group's timer, so that a session
+// ending after Close writes nothing.
+func TestCloseStopsTheTimer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, backend := newCoordinator(t, Config{})
+		ctx := context.Background()
+
+		// Two members settle a group, which then has a session timer.
+		a := joining(ctx, c, joinOf("g", "a", "p"))
+		b := joining(ctx, c, joinOf("g", "b", "p"))
+		synctest.Wait()
+		<-a
+		<-b
+		time.Sleep(initialGap)
+		synctest.Wait()
+
+		c.Close()
+		c.mu.Lock()
+		groups := len(c.byName)
+		c.mu.Unlock()
+		if groups != 0 {
+			t.Errorf("after Close %d groups are still held", groups)
+		}
+
+		// Past every session: nothing looks at the group, so the
+		// backend's record of it is as it was.
+		before, err := backend.GetGroup(ctx, "g")
+		if err != nil {
+			t.Fatalf("GetGroup: %v", err)
+		}
+		time.Sleep(2 * session)
+		synctest.Wait()
+		after, err := backend.GetGroup(ctx, "g")
+		if err != nil {
+			t.Fatalf("GetGroup after the sessions ended: %v", err)
+		}
+		if after.Version != before.Version {
+			t.Errorf("a timer wrote to the group after Close: version %d, want %d", after.Version, before.Version)
+		}
+	})
+}
+
+// TestEmptyGroupIsForgotten has a group that has been empty for longer than
+// the config keeps one be forgotten, so that abandoned groups do not pile up.
+func TestEmptyGroupIsForgotten(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, backend := newCoordinator(t, Config{EmptyGroupTTL: time.Hour})
+		ctx := context.Background()
+
+		// A member joins and leaves, which leaves an empty group.
+		joined := c.Join(ctx, joinOf("g", "a", "p"))
+		if joined.Err != nil {
+			t.Fatalf("Join: %v", joined.Err)
+		}
+		if left := c.Leave(ctx, LeaveRequest{Group: "g", Members: []LeavingMember{{MemberID: "a"}}}); left[0].Err != nil {
+			t.Fatalf("Leave: %v", left[0].Err)
+		}
+		if _, err := backend.GetGroup(ctx, "g"); err != nil {
+			t.Fatalf("the group was not left behind: %v", err)
+		}
+
+		// Not yet: the group is kept until its time is up. A look is
+		// made with the group locked, as every caller of it does.
+		g := c.loaded("g")
+		g.mu.Lock()
+		c.look(ctx, g, time.Now())
+		g.mu.Unlock()
+		if _, err := backend.GetGroup(ctx, "g"); err != nil {
+			t.Fatalf("the group was forgotten before its time: %v", err)
+		}
+
+		// Its time up, the timer the look set has the group forgotten
+		// without anyone asking after it.
+		time.Sleep(time.Hour + time.Minute)
+		synctest.Wait()
+		if _, err := backend.GetGroup(ctx, "g"); !stderrors.Is(err, errors.UnknownGroup) {
+			t.Errorf("after its time the group is still there: %v", err)
+		}
+		if c.held("g") {
+			t.Error("the group is still held in memory after it was forgotten")
+		}
+	})
+}
+
+// TestEmptyGroupWithPositionsIsKept has a group that committed something be
+// kept when it empties, for as long as the positions are worth finding.
+func TestEmptyGroupWithPositionsIsKept(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, backend := newCoordinator(t, Config{EmptyGroupTTL: time.Hour})
+		ctx := context.Background()
+
+		// A member joins, and the group commits a position.
+		if joined := c.Join(ctx, joinOf("g", "a", "p")); joined.Err != nil {
+			t.Fatalf("Join: %v", joined.Err)
+		}
+		// The group is of a generation that has settled, so the commit
+		// speaks for it.
+		if synced := c.Sync(ctx, SyncRequest{Group: "g", MemberID: "a", Generation: 1}); synced.Err != nil {
+			t.Fatalf("Sync: %v", synced.Err)
+		}
+		create(ctx, t, backend, "orders")
+		committed := c.Commit(ctx, CommitRequest{
+			Group: "g", MemberID: "a", Generation: 1,
+			Commits: []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders", Partition: 0}, Offset: 1}},
+		})
+		if committed[0].Err != nil {
+			t.Fatalf("Commit: %v", committed[0].Err)
+		}
+		if left := c.Leave(ctx, LeaveRequest{Group: "g", Members: []LeavingMember{{MemberID: "a"}}}); left[0].Err != nil {
+			t.Fatalf("Leave: %v", left[0].Err)
+		}
+
+		time.Sleep(time.Hour + time.Minute)
+		synctest.Wait()
+		if _, err := backend.GetGroup(ctx, "g"); err != nil {
+			t.Errorf("a group with a committed position was forgotten: %v", err)
+		}
+	})
+}
+
+// TestEmptyGroupKeptForGood has a negative TTL keep an empty group for good.
+func TestEmptyGroupKeptForGood(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, backend := newCoordinator(t, Config{EmptyGroupTTL: -1})
+		ctx := context.Background()
+
+		if joined := c.Join(ctx, joinOf("g", "a", "p")); joined.Err != nil {
+			t.Fatalf("Join: %v", joined.Err)
+		}
+		if left := c.Leave(ctx, LeaveRequest{Group: "g", Members: []LeavingMember{{MemberID: "a"}}}); left[0].Err != nil {
+			t.Fatalf("Leave: %v", left[0].Err)
+		}
+
+		time.Sleep(100 * 24 * time.Hour)
+		synctest.Wait()
+		if _, err := backend.GetGroup(ctx, "g"); err != nil {
+			t.Errorf("with a negative TTL the group was forgotten: %v", err)
+		}
+	})
+}
+
+// loaded is the group as the coordinator holds it, failing the test when it
+// does not.
+func (c *Coordinator) loaded(name string) *group {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	g, ok := c.byName[name]
+	if !ok {
+		panic("coordinator: no group " + name + " is held")
+	}
+	return g
+}
+
+// held says whether the coordinator holds the group in memory.
+func (c *Coordinator) held(name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.byName[name]
+	return ok
+}
+
+// create makes a stream on the backend for a test's commits.
+func create(ctx context.Context, t *testing.T, backend *mem.Backend, name string) {
+	t.Helper()
+	if _, err := backend.CreateStream(ctx, store.NewStream{Name: name, Partitions: 1}); err != nil {
+		t.Fatalf("CreateStream: %v", err)
+	}
 }

@@ -1,12 +1,13 @@
 package kafka
 
 import (
-	"errors"
+	stderrors "errors"
 	"net"
 	"slices"
 	"strconv"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/engine"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
@@ -47,7 +48,7 @@ func (s *Server) metadata(r *request, q *kmsg.MetadataRequest) (*kmsg.MetadataRe
 			}
 			stream, err := s.engine.GetStreamByID(r.ctx, store.StreamID(t.TopicID))
 			if err != nil {
-				if !errors.Is(err, errs.UnknownStream) {
+				if !stderrors.Is(err, errors.UnknownStream) {
 					return nil, err
 				}
 				// The id is one this cluster never gave, or no longer
@@ -96,19 +97,13 @@ func (s *Server) metadata(r *request, q *kmsg.MetadataRequest) (*kmsg.MetadataRe
 // broker there is, which is its only replica, and in sync.
 func (s *Server) topicIn(stream store.Stream) kmsg.MetadataResponseTopic {
 	name := stream.Name
-	out := defaults(&kmsg.MetadataResponseTopic{Topic: &name, TopicID: [16]byte(stream.ID), IsInternal: isInternal(name)})
+	out := defaults(&kmsg.MetadataResponseTopic{Topic: &name, TopicID: [16]byte(stream.ID), IsInternal: engine.IsInternalStream(name)})
 	for p := int32(0); p < stream.Partitions; p++ {
 		partition := defaults(&kmsg.MetadataResponseTopicPartition{Partition: p, Leader: s.cfg.NodeID})
 		partition.Replicas, partition.ISR = []int32{s.cfg.NodeID}, []int32{s.cfg.NodeID}
 		out.Partitions = append(out.Partitions, *partition)
 	}
 	return *out
-}
-
-// isInternal says whether a topic is the system's own, which Kafka names
-// with two underscores at the front.
-func isInternal(name string) bool {
-	return len(name) > 2 && name[0] == '_' && name[1] == '_'
 }
 
 // describeCluster tells of the cluster: the one broker there is, which is
@@ -184,7 +179,7 @@ func (s *Server) describeTopicPartitions(r *request, q *kmsg.DescribeTopicPartit
 			// nothing left to tell.
 			continue
 		}
-		out.TopicID, out.IsInternal = [16]byte(stream.ID), isInternal(name)
+		out.TopicID, out.IsInternal = [16]byte(stream.ID), engine.IsInternalStream(name)
 		out.Partitions = s.partitionsIn(stream, first, &room)
 		resp.Topics = append(resp.Topics, *out)
 		if room > 0 {

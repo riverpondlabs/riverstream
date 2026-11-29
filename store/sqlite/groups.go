@@ -3,9 +3,9 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"errors"
+	stderrors "errors"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -24,8 +24,8 @@ func group(ctx context.Context, q rowQuerier, name string) (groupRow, error) {
 		from groups
 		where name = ?`, name).Scan(&row.seq, &row.Name, &row.ProtocolType, &row.State, &row.Detail, &row.Version)
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return row, errs.New(errs.UnknownGroup, "consumer group %q", name)
+	case stderrors.Is(err, sql.ErrNoRows):
+		return row, errors.New(errors.UnknownGroup, "consumer group %q", name)
 	case err != nil:
 		return row, wrap(err)
 	}
@@ -38,8 +38,8 @@ func groupSeq(ctx context.Context, q rowQuerier, name string) (int64, error) {
 	var seq int64
 	err := q.QueryRowContext(ctx, `select seq from groups where name = ?`, name).Scan(&seq)
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return 0, errs.New(errs.UnknownGroup, "consumer group %q", name)
+	case stderrors.Is(err, sql.ErrNoRows):
+		return 0, errors.New(errors.UnknownGroup, "consumer group %q", name)
 	case err != nil:
 		return 0, wrap(err)
 	}
@@ -59,7 +59,7 @@ func (b *Backend) PutGroup(ctx context.Context, rec store.GroupRecord, expectedV
 	return write(ctx, b, func(tx *sql.Tx) (store.GroupRecord, error) {
 		current, err := group(ctx, tx, rec.Name)
 		exists := err == nil
-		if err != nil && !errors.Is(err, errs.UnknownGroup) {
+		if err != nil && !stderrors.Is(err, errors.UnknownGroup) {
 			return store.GroupRecord{}, err
 		}
 		// The write transaction holds the database's write lock, so the
@@ -91,7 +91,7 @@ func (b *Backend) PutGroup(ctx context.Context, rec store.GroupRecord, expectedV
 // DeleteGroup removes a consumer group. Its committed positions go with it.
 func (b *Backend) DeleteGroup(ctx context.Context, name string) error {
 	return update(ctx, b, func(tx *sql.Tx) error {
-		return exec(ctx, tx, errs.New(errs.UnknownGroup, "consumer group %q", name), `delete from groups where name = ?`, name)
+		return exec(ctx, tx, errors.New(errors.UnknownGroup, "consumer group %q", name), `delete from groups where name = ?`, name)
 	})
 }
 

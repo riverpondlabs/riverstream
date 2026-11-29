@@ -1,13 +1,13 @@
 package kafka
 
 import (
-	"errors"
+	stderrors "errors"
 	"maps"
 	"slices"
 	"strconv"
 
 	"github.com/riverpondlabs/riverstream/auth"
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
@@ -32,13 +32,13 @@ func scramCodeOf(mechanism string) (int8, bool) {
 	return scramUnknown, false
 }
 
-// scramNameOf is the mechanism an admin API's code names, or errs.Unsupported
+// scramNameOf is the mechanism an admin API's code names, or errors.Unsupported
 // for one the broker does not speak.
 func scramNameOf(code int8) (string, error) {
 	if name, ok := scramMechanisms[code]; ok {
 		return name, nil
 	}
-	return "", errs.New(errs.Unsupported, "Unknown SCRAM mechanism code %d", code)
+	return "", errors.New(errors.Unsupported, "Unknown SCRAM mechanism code %d", code)
 }
 
 // noCredentials is said when the backend keeps no credentials to administer.
@@ -49,7 +49,7 @@ const noCredentials = "the broker's storage keeps no credentials"
 // every user with one. A user named without one is told of as not found.
 func (s *Server) describeUserSCRAMCredentials(r *request, q *kmsg.DescribeUserSCRAMCredentialsRequest) (*kmsg.DescribeUserSCRAMCredentialsResponse, error) {
 	resp := kmsg.NewDescribeUserSCRAMCredentialsResponse()
-	creds, ok := store.AsPrincipalStore(s.engine.Store())
+	creds, ok := s.engine.Principals()
 	if !ok {
 		resp.ErrorCode, resp.ErrorMessage = int16(errUnsupportedVersion), ptrOf(noCredentials)
 		return &resp, nil
@@ -121,7 +121,7 @@ func (s *Server) alterUserSCRAMCredentials(r *request, q *kmsg.AlterUserSCRAMCre
 		}
 		resp.Results = append(resp.Results, out)
 	}
-	creds, ok := store.AsPrincipalStore(s.engine.Store())
+	creds, ok := s.engine.Principals()
 	if !ok {
 		for range q.Deletions {
 			answer("", errUnsupportedVersion, noCredentials)
@@ -144,7 +144,7 @@ func (s *Server) alterUserSCRAMCredentials(r *request, q *kmsg.AlterUserSCRAMCre
 			switch {
 			case err == nil:
 				answer(d.Name, errNone, "")
-			case errors.Is(err, errs.UnknownPrincipal):
+			case stderrors.Is(err, errors.UnknownPrincipal):
 				answer(d.Name, errResourceNotFound, "The user "+d.Name+" does not have a "+mechanism+" credential.")
 			default:
 				answer(d.Name, codeOf(err), err.Error())

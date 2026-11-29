@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -44,7 +44,7 @@ func testClose(t *testing.T, open func(*testing.T) store.Store) {
 	// Run closes the store when the test ends. Close it here and check
 	// that calls fail from then on.
 	wantNoError(t, s.Close())
-	wantCode(t, s.Ping(ctx), errs.Unavailable)
+	wantCode(t, s.Ping(ctx), errors.Unavailable)
 
 	calls := []struct {
 		name string
@@ -72,7 +72,7 @@ func testClose(t *testing.T, open func(*testing.T) store.Store) {
 		{"MetaPut", func() error { return s.MetaPut(ctx, "k", "v") }},
 	}
 	for _, c := range calls {
-		t.Run(c.name, func(t *testing.T) { wantCode(t, c.call(), errs.Unavailable) })
+		t.Run(c.name, func(t *testing.T) { wantCode(t, c.call(), errors.Unavailable) })
 	}
 	if err := s.Close(); err != nil {
 		t.Errorf("closing twice returned %v", err)

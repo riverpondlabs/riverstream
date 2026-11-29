@@ -2,14 +2,14 @@ package engine
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 	"fmt"
 	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
 )
@@ -174,7 +174,7 @@ func TestCompaction(t *testing.T) {
 	if got := records[1].Value; got != nil {
 		t.Errorf("the tombstone came back with a value %q", got)
 	}
-	if below := partitionRead(ctx, e, "compact", 0, 0); !errors.Is(below.Err, errs.OffsetOutOfRange) {
+	if below := partitionRead(ctx, e, "compact", 0, 0); !stderrors.Is(below.Err, errors.OffsetOutOfRange) {
 		t.Errorf("a read from 0 gives %v, want OffsetOutOfRange: the log starts at 2", below.Err)
 	}
 
@@ -272,4 +272,85 @@ func TestRunMaintenance(t *testing.T) {
 			t.Errorf("RunMaintenance returned %v, want nil when the context ends", err)
 		}
 	})
+}
+
+// TestCompactionAcrossWindows has a compaction that reads the log in more
+// than one window keep the latest record of a key whose older ones are in an
+// earlier window, and drop the older ones: the index of keys is built over
+// the whole log, not a window at a time.
+func TestCompactionAcrossWindows(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+	create(ctx, t, e, "compact", 1, map[string]string{"cleanup.policy": "compact"})
+
+	// Batches of records, every key written twice: once early and once
+	// late, with the late ones far enough after the early ones that the
+	// two land in different windows.
+	const keys = 8
+	var early, late []*record.Batch
+	for i := range keys {
+		early = append(early, one(fmt.Sprintf("k%d", i), "old"))
+	}
+	for i := range keys {
+		late = append(late, one(fmt.Sprintf("k%d", i), "new"))
+	}
+	produce(ctx, t, e, "compact", 0, early...)
+	produce(ctx, t, e, "compact", 0, late...)
+	// The active batch, which is never cleaned.
+	produce(ctx, t, e, "compact", 0, one("k-active", "active"))
+
+	// A window that holds two batches, so that the pass over the log is
+	// split many times over.
+	defer func(was int) { compactReadBytes = was }(compactReadBytes)
+	compactReadBytes = 2*one("k", "v").Size() + 1
+
+	if err := e.SweepRetention(ctx); err != nil {
+		t.Fatalf("SweepRetention: %v", err)
+	}
+	records, _ := read(ctx, t, e, "compact", 0, keys)
+	// Every early record is dropped, and every late one kept, with its
+	// offset: the index was built over the whole log.
+	if got, want := offsets(records), []int64{keys, keys + 1, keys + 2, keys + 3, keys + 4, keys + 5, keys + 6, keys + 7, 2 * keys}; !equalInts(got, want) {
+		t.Fatalf("after compaction the records are at %v, want %v", got, want)
+	}
+	for i, r := range records[:keys] {
+		if got := string(r.Value); got != "new" {
+			t.Errorf("record %d holds %q, want the late value new", i, got)
+		}
+	}
+	if got := string(records[keys].Value); got != "active" {
+		t.Errorf("the active batch's record holds %q, want active", got)
+	}
+}
+
+// TestRetentionBySizeAcrossWindows has a size retention that reads the log
+// in more than one window keep the newest records that fit, as one read of
+// the whole log does.
+func TestRetentionBySizeAcrossWindows(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+	batch := one("k", "v")
+	create(ctx, t, e, "sized", 1, map[string]string{
+		"retention.ms":    "-1",
+		"retention.bytes": strconv.FormatInt(int64(3*batch.Size()), 10),
+	})
+
+	var batches []*record.Batch
+	for i := range 10 {
+		batches = append(batches, one(fmt.Sprintf("k%d", i), "v"))
+	}
+	produce(ctx, t, e, "sized", 0, batches...)
+
+	defer func(was int) { compactReadBytes = was }(compactReadBytes)
+	compactReadBytes = 2*batch.Size() + 1
+
+	if err := e.SweepRetention(ctx); err != nil {
+		t.Fatalf("SweepRetention: %v", err)
+	}
+	// The limit is three of the measuring batch, but each stored batch
+	// is a byte larger, with its longer key: two of them fit, and the
+	// eight before them are gone.
+	if start, end := watermarks(ctx, t, e, "sized", 0); start != 8 || end != 10 {
+		t.Errorf("after retention the log runs from %d to %d, want 8 to 10", start, end)
+	}
 }

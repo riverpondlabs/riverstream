@@ -58,18 +58,9 @@ type Config struct {
 }
 
 // Observer is told of what the server does, for a broker that keeps count.
-// Every method is called from a connection's own goroutine, and must not
-// hold it up: what is done with what is told is the observer's own affair.
-type Observer interface {
-	// ConnectionOpened says a connection was taken, and ConnectionClosed
-	// that it is let go.
-	ConnectionOpened()
-	ConnectionClosed()
-	// Request says a request was answered, by the API's name, with the
-	// bytes of the request and of its answer. A producer that asks for no
-	// answer is told of with none.
-	Request(api string, requestBytes, responseBytes int)
-}
+// It is the protocol package's Observer, so that one observer counts every
+// protocol a broker serves.
+type Observer = protocol.Observer
 
 // withDefaults returns the config with every zero field set to its default.
 func (c Config) withDefaults() Config {

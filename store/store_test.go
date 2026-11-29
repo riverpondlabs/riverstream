@@ -1,11 +1,11 @@
 package store
 
 import (
-	"errors"
+	stderrors "errors"
 	"math"
 	"testing"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 )
 
 // append is CheckSequence followed by Advance, as a backend does for a batch.
@@ -15,7 +15,7 @@ func appendBatch(state *ProducerState, epoch int16, first, last int32) error {
 		return err
 	}
 	if decision == DuplicateSequence {
-		return errors.New("duplicate")
+		return stderrors.New("duplicate")
 	}
 	state.Advance(epoch, RecentBatch{FirstSequence: first, LastSequence: last})
 	return nil
@@ -25,7 +25,7 @@ func TestProducerStateSequence(t *testing.T) {
 	state := NewProducerState()
 
 	// A new producer starts at zero.
-	if err := appendBatch(state, 0, 1, 1); !errors.Is(err, errs.OutOfOrderSequence) {
+	if err := appendBatch(state, 0, 1, 1); !stderrors.Is(err, errors.OutOfOrderSequence) {
 		t.Errorf("a new producer starting at 1: err = %v, want OutOfOrderSequence", err)
 	}
 	if err := appendBatch(state, 0, 0, 2); err != nil {
@@ -34,7 +34,7 @@ func TestProducerStateSequence(t *testing.T) {
 	if err := appendBatch(state, 0, 3, 4); err != nil {
 		t.Fatalf("second batch: %v", err)
 	}
-	if err := appendBatch(state, 0, 7, 7); !errors.Is(err, errs.OutOfOrderSequence) {
+	if err := appendBatch(state, 0, 7, 7); !stderrors.Is(err, errors.OutOfOrderSequence) {
 		t.Errorf("a gap: err = %v, want OutOfOrderSequence", err)
 	}
 	if err := appendBatch(state, 0, 0, 2); err == nil {
@@ -78,7 +78,7 @@ func TestProducerStateEpochs(t *testing.T) {
 	}
 
 	// A newer epoch starts over at zero, and only at zero.
-	if err := appendBatch(state, 4, 5, 5); !errors.Is(err, errs.OutOfOrderSequence) {
+	if err := appendBatch(state, 4, 5, 5); !stderrors.Is(err, errors.OutOfOrderSequence) {
 		t.Errorf("a newer epoch starting at 5: err = %v, want OutOfOrderSequence", err)
 	}
 	if err := appendBatch(state, 4, 0, 0); err != nil {
@@ -91,7 +91,7 @@ func TestProducerStateEpochs(t *testing.T) {
 	}
 
 	// An older epoch is fenced.
-	if err := appendBatch(state, 3, 2, 2); !errors.Is(err, errs.InvalidProducerEpoch) {
+	if err := appendBatch(state, 3, 2, 2); !stderrors.Is(err, errors.InvalidProducerEpoch) {
 		t.Errorf("an older epoch: err = %v, want InvalidProducerEpoch", err)
 	}
 	if got, want := state.Epoch, int16(4); got != want {

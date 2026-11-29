@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -23,8 +23,8 @@ func testPrincipals(t *testing.T, open func(*testing.T) store.Store) {
 
 	t.Run("UpsertGetDelete", func(t *testing.T) {
 		_, err := principals.GetPrincipal(ctx, "alice", "SCRAM-SHA-256")
-		wantCode(t, err, errs.UnknownPrincipal)
-		wantCode(t, principals.DeletePrincipal(ctx, "alice", "SCRAM-SHA-256"), errs.UnknownPrincipal)
+		wantCode(t, err, errors.UnknownPrincipal)
+		wantCode(t, principals.DeletePrincipal(ctx, "alice", "SCRAM-SHA-256"), errors.UnknownPrincipal)
 
 		wantNoError(t, principals.UpsertPrincipal(ctx, store.PrincipalCredential{Name: "alice", Mechanism: "SCRAM-SHA-256", Credential: []byte("first")}))
 		got, err := principals.GetPrincipal(ctx, "alice", "SCRAM-SHA-256")
@@ -50,7 +50,7 @@ func testPrincipals(t *testing.T, open func(*testing.T) store.Store) {
 
 		wantNoError(t, principals.DeletePrincipal(ctx, "alice", "SCRAM-SHA-256"))
 		_, err = principals.GetPrincipal(ctx, "alice", "SCRAM-SHA-256")
-		wantCode(t, err, errs.UnknownPrincipal)
+		wantCode(t, err, errors.UnknownPrincipal)
 		_, err = principals.GetPrincipal(ctx, "alice", "SCRAM-SHA-512")
 		wantNoError(t, err)
 	})

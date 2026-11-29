@@ -3,7 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
-	"errors"
+	stderrors "errors"
 	"flag"
 	"fmt"
 	"io"
@@ -13,7 +13,7 @@ import (
 
 	"github.com/riverpondlabs/riverstream"
 	"github.com/riverpondlabs/riverstream/auth"
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 	"golang.org/x/term"
 )
@@ -101,7 +101,7 @@ func userRun(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		defer func() { _ = closeStore() }()
 		for _, mechanism := range opts.named() {
 			err := creds.DeletePrincipal(ctx, name, mechanism)
-			if errors.Is(err, errs.UnknownPrincipal) {
+			if stderrors.Is(err, errors.UnknownPrincipal) {
 				continue
 			}
 			if err != nil {
@@ -236,7 +236,7 @@ func readPassword(stderr io.Writer) (string, error) {
 		return string(raw), nil
 	}
 	line, err := bufio.NewReader(stdin).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil && !stderrors.Is(err, io.EOF) {
 		return "", err
 	}
 	return strings.TrimRight(line, "\r\n"), nil

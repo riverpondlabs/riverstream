@@ -107,12 +107,26 @@ func (e *Engine) Fetch(ctx context.Context, req FetchRequest) []FetchedStream {
 	}
 	budget = min(budget, int32(e.cfg.MaxFetchBytes))
 	deadline := time.Now().Add(min(max(req.MaxWait, 0), e.cfg.MaxFetchWait))
+	// What a round subscribed to is given up when the round is done with
+	// it, so that a partition nobody reads holds no subscription.
+	var release []func()
+	defer func() {
+		for _, give := range release {
+			give()
+		}
+	}()
 	for {
 		// Subscribing comes before reading, so that records appended
 		// between the read and the wait are still seen by the wait.
+		for _, give := range release {
+			give()
+		}
+		release = release[:0]
 		waits := make([]<-chan struct{}, len(refs))
 		for i, ref := range refs {
-			waits[i] = e.notify.wait(ref)
+			ch, give := e.notify.wait(ref)
+			waits[i] = ch
+			release = append(release, give)
 		}
 		if e.fetchRound(ctx, req, out, budget) || !time.Now().Before(deadline) {
 			return out

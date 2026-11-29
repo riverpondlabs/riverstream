@@ -48,9 +48,8 @@ type Broker struct {
 	stop     context.CancelFunc
 	// mu guards the launching of the servers, so that a stop never finds
 	// them half launched.
-	mu       sync.Mutex
-	launched bool
-	serving  sync.WaitGroup
+	mu      sync.Mutex
+	serving sync.WaitGroup
 	// ran says Run has served the broker, which it does once.
 	ran atomic.Bool
 
@@ -167,7 +166,13 @@ func (b *Broker) bind(l Listener) (*boundListener, error) {
 func (b *Broker) kafkaServer(l Listener, netListener *net.Listener) (protocol.Server, error) {
 	cfg := b.cfg.Kafka
 	cfg.NodeID, cfg.ClusterID = b.cfg.NodeID, b.clusterID
-	cfg.AdvertisedListener, cfg.Observer, cfg.Logger = l.Advertised, b.metrics, b.logger
+	// A caller that keeps count of its own is told; with none, the broker
+	// counts for its operations endpoint.
+	observer := protocol.Observer(b.metrics)
+	if b.cfg.Observer != nil {
+		observer = b.cfg.Observer
+	}
+	cfg.AdvertisedListener, cfg.Observer, cfg.Logger = l.Advertised, observer, b.logger
 	if l.Auth != nil {
 		// The credentials are the storage's, which keeps them.
 		authCfg := *l.Auth
@@ -280,7 +285,6 @@ func (b *Broker) Run(ctx context.Context) error {
 			defer b.serving.Done()
 			_ = b.engine.RunMaintenance(b.serveCtx)
 		}()
-		b.launched = true
 	}
 	b.mu.Unlock()
 	if !serving {
@@ -345,6 +349,9 @@ func (b *Broker) Close() error {
 	b.closeOnce.Do(func() {
 		b.stopServing()
 		b.serving.Wait()
+		// The coordinator's timers and held requests go before the
+		// storage they would write to.
+		b.engine.Close()
 		b.closeErr = b.store.Close()
 	})
 	return b.closeErr

@@ -2,13 +2,13 @@ package engine
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/engine/coordinator"
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
 	"github.com/riverpondlabs/riverstream/store/mem"
@@ -114,7 +114,7 @@ func offsets(records []record.Record) []int64 {
 // watermarks returns a partition's log start and end offsets.
 func watermarks(ctx context.Context, t *testing.T, e *Engine, stream string, partition int32) (int64, int64) {
 	t.Helper()
-	w, err := e.Store().Watermarks(ctx, store.PartitionRef{Stream: stream, Partition: partition})
+	w, err := e.store.Watermarks(ctx, store.PartitionRef{Stream: stream, Partition: partition})
 	if err != nil {
 		t.Fatalf("Watermarks(%s/%d): %v", stream, partition, err)
 	}
@@ -136,7 +136,7 @@ func TestNewTakesDefaultsAndRefusesNonsense(t *testing.T) {
 	if got, want := withoutLogger(e.Config()), withoutLogger(cfg); got != want {
 		t.Errorf("the engine's config is %+v, want %+v", got, want)
 	}
-	if e.Store() == nil {
+	if e.store == nil {
 		t.Error("the engine lost its store")
 	}
 
@@ -171,17 +171,17 @@ func TestValidateStreamName(t *testing.T) {
 			t.Errorf("ValidateStreamName(%q) = %v, want nil", name, err)
 		}
 	}
-	for name, want := range map[string]errs.Code{
-		"":            errs.InvalidStreamName,
-		".":           errs.InvalidStreamName,
-		"..":          errs.InvalidStreamName,
-		"orders/2024": errs.InvalidStreamName,
-		"orders 2024": errs.InvalidStreamName,
-		"orders:2024": errs.InvalidStreamName,
-		"订单":          errs.InvalidStreamName,
-		strings.Repeat("a", MaxStreamNameLength+1): errs.InvalidStreamName,
+	for name, want := range map[string]errors.Code{
+		"":            errors.InvalidStreamName,
+		".":           errors.InvalidStreamName,
+		"..":          errors.InvalidStreamName,
+		"orders/2024": errors.InvalidStreamName,
+		"orders 2024": errors.InvalidStreamName,
+		"orders:2024": errors.InvalidStreamName,
+		"订单":          errors.InvalidStreamName,
+		strings.Repeat("a", MaxStreamNameLength+1): errors.InvalidStreamName,
 	} {
-		if err := ValidateStreamName(name); !errors.Is(err, want) {
+		if err := ValidateStreamName(name); !stderrors.Is(err, want) {
 			t.Errorf("ValidateStreamName(%q) = %v, want %v", name, err, want)
 		}
 	}

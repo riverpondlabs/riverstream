@@ -2,11 +2,11 @@ package engine
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 	"slices"
 	"testing"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 )
 
 func TestPartitionSizes(t *testing.T) {
@@ -25,10 +25,10 @@ func TestPartitionSizes(t *testing.T) {
 
 	// A partition that is not there is an error in its place, as a stream
 	// that is not there is.
-	if got := e.PartitionSizes(ctx, "orders", []int32{0, 7}); got[0].Err != nil || got[1].Err == nil || !errors.Is(got[1].Err, errs.UnknownPartition) || got[1].Partition != 7 {
+	if got := e.PartitionSizes(ctx, "orders", []int32{0, 7}); got[0].Err != nil || got[1].Err == nil || !stderrors.Is(got[1].Err, errors.UnknownPartition) || got[1].Partition != 7 {
 		t.Errorf("PartitionSizes of a partition that is not there = %+v", got)
 	}
-	if got := e.PartitionSizes(ctx, "nope", []int32{0}); got[0].Err == nil || !errors.Is(got[0].Err, errs.UnknownStream) {
+	if got := e.PartitionSizes(ctx, "nope", []int32{0}); got[0].Err == nil || !stderrors.Is(got[0].Err, errors.UnknownStream) {
 		t.Errorf("PartitionSizes of a stream that is not there = %+v", got)
 	}
 

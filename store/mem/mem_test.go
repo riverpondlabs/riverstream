@@ -2,11 +2,11 @@ package mem
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 	"net/url"
 	"testing"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 	"github.com/riverpondlabs/riverstream/store/storetest"
 )
@@ -28,7 +28,7 @@ func TestFactory(t *testing.T) {
 	}
 
 	_, err := Factory(ctx, store.Options{URL: mustParse(t, "memory://?size=1")})
-	if !errors.Is(err, errs.InvalidArgument) {
+	if !stderrors.Is(err, errors.InvalidArgument) {
 		t.Errorf("Factory with an option: err = %v, want InvalidArgument", err)
 	}
 }
@@ -46,11 +46,11 @@ func TestRegistry(t *testing.T) {
 	}
 
 	_, err = r.Open(context.Background(), "elsewhere://data")
-	if !errors.Is(err, errs.Unsupported) {
+	if !stderrors.Is(err, errors.Unsupported) {
 		t.Errorf("Open with no backend: err = %v, want Unsupported", err)
 	}
 	_, err = r.Open(context.Background(), ":no-scheme")
-	if !errors.Is(err, errs.InvalidArgument) {
+	if !stderrors.Is(err, errors.InvalidArgument) {
 		t.Errorf("Open with no scheme: err = %v, want InvalidArgument", err)
 	}
 }

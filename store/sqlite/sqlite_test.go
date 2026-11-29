@@ -3,14 +3,14 @@ package sqlite
 import (
 	"bytes"
 	"context"
-	"errors"
+	stderrors "errors"
 	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
 	"github.com/riverpondlabs/riverstream/store/storetest"
@@ -218,7 +218,7 @@ func TestWriteLockedByAnotherConnection(t *testing.T) {
 
 	start := time.Now()
 	_, err = s.Append(ctx, ref, []*record.Batch{batch(1, 1)})
-	if !errors.Is(err, errs.Unavailable) {
+	if !stderrors.Is(err, errors.Unavailable) {
 		t.Fatalf("Append while locked: err = %v, want Unavailable", err)
 	}
 	if waited := time.Since(start); waited < 50*time.Millisecond {
@@ -251,7 +251,7 @@ func TestDatabaseFromALaterBuildIsRefused(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 	_, err = Open(ctx, path)
-	if !errors.Is(err, errs.Unsupported) {
+	if !stderrors.Is(err, errors.Unsupported) {
 		t.Fatalf("Open a database from a later build: err = %v, want Unsupported", err)
 	}
 }
@@ -300,7 +300,7 @@ func TestParseOptions(t *testing.T) {
 		"sqlite:data/stream.db?max_open_conns=2&max_open_conns=3",
 	} {
 		t.Run("rejects "+rawURL, func(t *testing.T) {
-			if _, _, err := parseOptions(mustParse(t, rawURL)); !errors.Is(err, errs.InvalidArgument) {
+			if _, _, err := parseOptions(mustParse(t, rawURL)); !stderrors.Is(err, errors.InvalidArgument) {
 				t.Fatalf("err = %v, want InvalidArgument", err)
 			}
 		})
@@ -319,7 +319,7 @@ func TestFactoryThroughTheRegistry(t *testing.T) {
 		t.Errorf("Close: %v", err)
 	}
 	_, err = registry.Open(context.Background(), "sqlite:data/stream.db?nope=1")
-	if !errors.Is(err, errs.InvalidArgument) {
+	if !stderrors.Is(err, errors.InvalidArgument) {
 		t.Errorf("Open with a bad option: err = %v, want InvalidArgument", err)
 	}
 }
@@ -414,7 +414,7 @@ func TestCancelledContextIsReturnedAsItself(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	// A caller tells a cancellation from a fault by the error.
-	if _, err := s.ListStreams(ctx, nil); !errors.Is(err, context.Canceled) {
+	if _, err := s.ListStreams(ctx, nil); !stderrors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
 }

@@ -2,13 +2,13 @@ package engine
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 )
 
@@ -99,7 +99,7 @@ func TestFetchReturnsWhatIsThere(t *testing.T) {
 	}
 	// An offset outside the log is an error for its partition.
 	for _, offset := range []int64{-1, 4} {
-		if got := fetch(ctx, t, e, readOrders(offset))[0]; !errors.Is(got.Err, errs.OffsetOutOfRange) {
+		if got := fetch(ctx, t, e, readOrders(offset))[0]; !stderrors.Is(got.Err, errors.OffsetOutOfRange) {
 			t.Errorf("a read from %d: err = %v, want OffsetOutOfRange", offset, got.Err)
 		}
 	}
@@ -201,10 +201,10 @@ func TestFetchReportsAPartitionItCannotRead(t *testing.T) {
 	if p := results[0].Partitions[0]; p.Err != nil || p.LogEndOffset != 0 {
 		t.Errorf("partition 0 = %+v, err %v; want an empty, healthy partition", p, p.Err)
 	}
-	if p := results[0].Partitions[1]; !errors.Is(p.Err, errs.UnknownPartition) {
+	if p := results[0].Partitions[1]; !stderrors.Is(p.Err, errors.UnknownPartition) {
 		t.Errorf("a missing partition: err = %v, want UnknownPartition", p.Err)
 	}
-	if p := results[1].Partitions[0]; !errors.Is(p.Err, errs.UnknownStream) {
+	if p := results[1].Partitions[0]; !stderrors.Is(p.Err, errors.UnknownStream) {
 		t.Errorf("a missing stream: err = %v, want UnknownStream", p.Err)
 	}
 }
@@ -348,7 +348,7 @@ func TestFetchReturnsAtOnceWhenAPartitionCannotBeRead(t *testing.T) {
 		if elapsed := time.Since(start); elapsed != 0 {
 			t.Errorf("the read waited %v for a partition it could not read", elapsed)
 		}
-		if got[0].Err != nil || !errors.Is(got[1].Err, errs.UnknownPartition) {
+		if got[0].Err != nil || !stderrors.Is(got[1].Err, errors.UnknownPartition) {
 			t.Errorf("the read returned %+v and %+v", got[0], got[1])
 		}
 	})

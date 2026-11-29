@@ -300,6 +300,51 @@ func (b *Batch) RecordsLimit(limit int) ([]Record, error) {
 	return b.decodeRecords(body, limit)
 }
 
+// Keyed is one record of a batch as KeyOffsets sees it: the offset it is at
+// and the key it carries, which is nil for a record with none.
+type Keyed struct {
+	Offset int64
+	Key    []byte
+}
+
+// KeyOffsets reads where each record of the batch is and what key it
+// carries, within the limit. It decodes what it has to and no more: a
+// record's value and headers are stepped over rather than materialized, so
+// that a caller building an index of a log's keys holds the keys and not the
+// values. The keys alias the batch's decoded bytes, which are valid until
+// the next call on the batch: a caller that keeps them copies them.
+func (b *Batch) KeyOffsets(limit int) ([]Keyed, error) {
+	if limit <= 0 {
+		return nil, tooLarge(limit)
+	}
+	body, err := decompress(b.raw[HeaderLen:], b.Attributes.Codec(), limit)
+	if err != nil {
+		return nil, err
+	}
+	cost := len(body)
+	out := make([]Keyed, 0, min(len(body)/minRecordSize, maxPreallocRecords))
+	last := b.LastOffset()
+	for len(body) > 0 {
+		r, n, err := b.decodeRecord(body)
+		if err != nil {
+			return nil, err
+		}
+		body = body[n:]
+		cost += recordOverhead
+		if cost > limit {
+			return nil, tooLarge(limit)
+		}
+		if r.Offset > last {
+			return nil, corruptf("record offset %d is past the last offset %d of the batch", r.Offset, last)
+		}
+		out = append(out, Keyed{Offset: r.Offset, Key: r.Key})
+	}
+	if int32(len(out)) != b.RecordCount {
+		return nil, corruptf("%d records, where the header says %d", len(out), b.RecordCount)
+	}
+	return out, nil
+}
+
 // Record is one record of a batch.
 type Record struct {
 	// Offset is the record's offset in its log.

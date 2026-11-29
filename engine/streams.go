@@ -2,11 +2,11 @@ package engine
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 	"strings"
 	"sync"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -17,21 +17,28 @@ const MaxStreamNameLength = 249
 // created on demand.
 const internalPrefix = "__"
 
+// IsInternalStream says whether a stream is the system's own, which Kafka
+// names with two underscores at the front. A protocol that tells of streams
+// asks here rather than of the prefix itself, so that the rule is one.
+func IsInternalStream(name string) bool {
+	return strings.HasPrefix(name, internalPrefix)
+}
+
 // ValidateStreamName reports whether a name can be given to a stream. It may
 // use letters, digits, dots, underscores and hyphens, and nothing else, and
 // may not be "." or "..", which a file system reads as a directory.
 func ValidateStreamName(name string) error {
 	switch {
 	case name == "":
-		return errs.New(errs.InvalidStreamName, "the name is empty")
+		return errors.New(errors.InvalidStreamName, "the name is empty")
 	case len(name) > MaxStreamNameLength:
-		return errs.New(errs.InvalidStreamName, "the name is %d characters long, and may be at most %d", len(name), MaxStreamNameLength)
+		return errors.New(errors.InvalidStreamName, "the name is %d characters long, and may be at most %d", len(name), MaxStreamNameLength)
 	case name == ".", name == "..":
-		return errs.New(errs.InvalidStreamName, "the name is %q", name)
+		return errors.New(errors.InvalidStreamName, "the name is %q", name)
 	}
 	for i := 0; i < len(name); i++ {
 		if c := name[i]; !isNameChar(c) {
-			return errs.New(errs.InvalidStreamName, "the name has %q in it, at character %d", c, i+1)
+			return errors.New(errors.InvalidStreamName, "the name has %q in it, at character %d", c, i+1)
 		}
 	}
 	return nil
@@ -54,9 +61,9 @@ type CreateStreamRequest struct {
 	Config map[string]string
 }
 
-// CreateStream creates a stream. It fails with errs.InvalidStreamName,
-// errs.InvalidPartitionCount or errs.InvalidConfig for a request it cannot
-// take, and with errs.StreamExists when a stream of that name is there.
+// CreateStream creates a stream. It fails with errors.InvalidStreamName,
+// errors.InvalidPartitionCount or errors.InvalidConfig for a request it cannot
+// take, and with errors.StreamExists when a stream of that name is there.
 func (e *Engine) CreateStream(ctx context.Context, req CreateStreamRequest) (store.Stream, error) {
 	if err := ValidateStreamName(req.Name); err != nil {
 		return store.Stream{}, err
@@ -66,7 +73,7 @@ func (e *Engine) CreateStream(ctx context.Context, req CreateStreamRequest) (sto
 		partitions = e.cfg.DefaultPartitions
 	}
 	if partitions < 0 {
-		return store.Stream{}, errs.New(errs.InvalidPartitionCount, "%d partitions", partitions)
+		return store.Stream{}, errors.New(errors.InvalidPartitionCount, "%d partitions", partitions)
 	}
 	settings, err := e.parseSettings(req.Config)
 	if err != nil {
@@ -87,12 +94,12 @@ func (e *Engine) DeleteStream(ctx context.Context, name string) error {
 	return err
 }
 
-// GetStream returns a stream, or errs.UnknownStream.
+// GetStream returns a stream, or errors.UnknownStream.
 func (e *Engine) GetStream(ctx context.Context, name string) (store.Stream, error) {
 	return e.store.GetStream(ctx, name)
 }
 
-// GetStreamByID returns the stream with an ID, or errs.UnknownStream.
+// GetStreamByID returns the stream with an ID, or errors.UnknownStream.
 func (e *Engine) GetStreamByID(ctx context.Context, id store.StreamID) (store.Stream, error) {
 	return e.store.GetStreamByID(ctx, id)
 }
@@ -133,7 +140,7 @@ func (e *Engine) EnsureStreams(ctx context.Context, names []string) ([]store.Str
 		if exists || !canCreateOnDemand(name) {
 			continue
 		}
-		if _, err := e.CreateStream(ctx, CreateStreamRequest{Name: name}); err != nil && !errors.Is(err, errs.StreamExists) {
+		if _, err := e.CreateStream(ctx, CreateStreamRequest{Name: name}); err != nil && !stderrors.Is(err, errors.StreamExists) {
 			e.log.Warn("could not create a stream on demand", "stream", name, "err", err)
 		}
 	}
@@ -147,15 +154,15 @@ func canCreateOnDemand(name string) bool {
 }
 
 // StreamConfig returns the configuration entries set on a stream. It fails
-// with errs.UnknownStream.
+// with errors.UnknownStream.
 func (e *Engine) StreamConfig(ctx context.Context, name string) (map[string]string, error) {
 	return e.store.GetStreamConfig(ctx, name)
 }
 
 // AlterStreamConfig applies changes to a stream's configuration, and returns
-// the configuration as it is afterwards. It fails with errs.InvalidConfig
+// the configuration as it is afterwards. It fails with errors.InvalidConfig
 // when an entry the engine reads would not make sense afterwards, and
-// changes nothing. It fails with errs.UnknownStream.
+// changes nothing. It fails with errors.UnknownStream.
 func (e *Engine) AlterStreamConfig(ctx context.Context, name string, ops []store.ConfigOp) (map[string]string, error) {
 	// The settings are worked out from the configuration as it will be,
 	// which no other caller may change until they are stored.
@@ -209,7 +216,7 @@ func (e *Engine) settingsOf(ctx context.Context, name string) (streamSettings, e
 	}
 	s, err := e.parseSettings(config)
 	if err != nil {
-		return streamSettings{}, errs.Wrapf(err, errs.InvalidConfig, "stream %q", name)
+		return streamSettings{}, errors.Wrapf(err, errors.InvalidConfig, "stream %q", name)
 	}
 	e.cache.put(name, s)
 	return s, nil
@@ -220,8 +227,8 @@ func (e *Engine) settingsOf(ctx context.Context, name string) (streamSettings, e
 //
 // The engine drops a stream's settings whenever it changes the stream through
 // itself. A change made behind its back, by another process on the same
-// backend, is not noticed: one process to a backend is what the engine is
-// written for.
+// backend, is not noticed. That is the engine's contract with a storage,
+// which ARCHITECTURE.md states: one broker process to a storage.
 type streamCache struct {
 	mu     sync.RWMutex
 	byName map[string]streamSettings
@@ -257,7 +264,7 @@ func (c *streamCache) drop(name string) {
 
 // ValidateStreamConfig reports whether the engine could make sense of a
 // stream's configuration, were it set: every entry the engine reads has to
-// hold a value it can take. It fails with errs.InvalidConfig. An entry the
+// hold a value it can take. It fails with errors.InvalidConfig. An entry the
 // engine does not read is taken as it is.
 func (e *Engine) ValidateStreamConfig(config map[string]string) error {
 	_, err := e.parseSettings(config)

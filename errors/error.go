@@ -1,7 +1,7 @@
-package errs
+package errors
 
 import (
-	"errors"
+	stderrors "errors"
 	"fmt"
 )
 
@@ -62,7 +62,7 @@ func (e *Error) Unwrap() error {
 }
 
 // Is reports whether target is this error's code. It is what makes
-// errors.Is(err, errs.UnknownStream) work.
+// errors.Is(err, errors.UnknownStream) work.
 func (e *Error) Is(target error) bool {
 	if e == nil {
 		return false
@@ -78,7 +78,7 @@ func Of(err error) Code {
 		if e, ok := err.(*Error); ok {
 			return e.Code
 		}
-		err = errors.Unwrap(err)
+		err = stderrors.Unwrap(err)
 	}
 	return 0
 }

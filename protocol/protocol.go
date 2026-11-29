@@ -164,3 +164,20 @@ func (s *Session) Principal() (string, bool) {
 	defer s.mu.RUnlock()
 	return s.principal, s.authenticated
 }
+
+// Observer is told of what a server does, for a broker that keeps count.
+// Every method is called from a connection's own goroutine, and must not
+// hold it up: what is done with what is told is the observer's own affair.
+//
+// The interface is the protocol's, so that one observer counts every
+// protocol a broker serves; a protocol package names it as its own.
+type Observer interface {
+	// ConnectionOpened says a connection was taken, and ConnectionClosed
+	// that it is let go.
+	ConnectionOpened()
+	ConnectionClosed()
+	// Request says a request was answered, by the API's name, with the
+	// bytes of the request and of its answer. A request that asks for no
+	// answer is told of with none.
+	Request(api string, requestBytes, responseBytes int)
+}

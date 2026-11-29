@@ -1,7 +1,7 @@
-package errs
+package errors
 
 import (
-	"errors"
+	stderrors "errors"
 	"fmt"
 	"testing"
 )
@@ -25,13 +25,13 @@ func TestZeroCodeIsNoCode(t *testing.T) {
 	if code == Codes[0] || code.String() != "" {
 		t.Errorf("the zero code is %q, and the first code is %q", code, Codes[0])
 	}
-	if Of(nil) != 0 || Of(errors.New("plain")) != 0 {
+	if Of(nil) != 0 || Of(stderrors.New("plain")) != 0 {
 		t.Error("Of returns a code for an error that carries none")
 	}
 }
 
 func TestErrorMessages(t *testing.T) {
-	cause := errors.New("disk on fire")
+	cause := stderrors.New("disk on fire")
 	cases := []struct {
 		err  error
 		want string
@@ -50,15 +50,15 @@ func TestErrorMessages(t *testing.T) {
 }
 
 func TestErrorsIsMatchesTheCode(t *testing.T) {
-	cause := errors.New("cause")
+	cause := stderrors.New("cause")
 	err := Wrapf(fmt.Errorf("inner: %w", cause), UnknownPartition, "partition %d", 3)
-	if !errors.Is(err, UnknownPartition) {
+	if !stderrors.Is(err, UnknownPartition) {
 		t.Error("errors.Is does not match the code")
 	}
-	if errors.Is(err, UnknownStream) {
+	if stderrors.Is(err, UnknownStream) {
 		t.Error("errors.Is matches another code")
 	}
-	if !errors.Is(err, cause) {
+	if !stderrors.Is(err, cause) {
 		t.Error("errors.Is does not reach the cause")
 	}
 	if got := Of(err); got != UnknownPartition {
@@ -66,20 +66,20 @@ func TestErrorsIsMatchesTheCode(t *testing.T) {
 	}
 
 	// A code on its own is an error that matches itself and nothing else.
-	if !errors.Is(UnknownStream, UnknownStream) || errors.Is(UnknownStream, UnknownPartition) {
+	if !stderrors.Is(UnknownStream, UnknownStream) || stderrors.Is(UnknownStream, UnknownPartition) {
 		t.Error("a code on its own does not work as a sentinel")
 	}
 }
 
 func TestUnwrapReturnsTheCause(t *testing.T) {
-	cause := errors.New("cause")
+	cause := stderrors.New("cause")
 	if (*Error)(nil).Unwrap() != nil {
 		t.Error("Unwrap of a nil error is not nil")
 	}
 	if New(UnknownStream, "x").Unwrap() != nil {
 		t.Error("Unwrap of an error without a cause is not nil")
 	}
-	if got := errors.Unwrap(Wrap(cause, Unavailable)); got != cause {
+	if got := stderrors.Unwrap(Wrap(cause, Unavailable)); got != cause {
 		t.Errorf("errors.Unwrap = %v, want the cause", got)
 	}
 }

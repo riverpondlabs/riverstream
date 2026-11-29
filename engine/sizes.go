@@ -12,7 +12,7 @@ type PartitionSize struct {
 	Partition int32
 	// SizeBytes is the encoded size of the records in the partition's log.
 	SizeBytes int64
-	// Err is why the size could not be told, such as errs.UnknownPartition.
+	// Err is why the size could not be told, such as errors.UnknownPartition.
 	Err error
 }
 

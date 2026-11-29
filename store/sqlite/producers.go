@@ -4,9 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
+	stderrors "errors"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -22,14 +22,14 @@ func loadProducer(ctx context.Context, tx *sql.Tx, streamID int64, partition int
 		from producers
 		where stream_id = ? and partition = ? and producer_id = ?`, streamID, partition, producerID).Scan(&epoch, &lastSequence, &recent)
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	case stderrors.Is(err, sql.ErrNoRows):
 		return state, nil
 	case err != nil:
 		return nil, wrap(err)
 	}
 	state.Epoch, state.LastSequence = epoch, lastSequence
 	if err := json.Unmarshal(recent, &state.Recent); err != nil {
-		return nil, errs.Wrapf(err, errs.Unavailable, "the remembered batches of producer %d", producerID)
+		return nil, errors.Wrapf(err, errors.Unavailable, "the remembered batches of producer %d", producerID)
 	}
 	return state, nil
 }
@@ -38,7 +38,7 @@ func loadProducer(ctx context.Context, tx *sql.Tx, streamID int64, partition int
 func saveProducer(ctx context.Context, tx *sql.Tx, streamID int64, partition int32, producerID int64, state *store.ProducerState) error {
 	recent, err := json.Marshal(state.Recent)
 	if err != nil {
-		return errs.Wrapf(err, errs.Unavailable, "the remembered batches of producer %d", producerID)
+		return errors.Wrapf(err, errors.Unavailable, "the remembered batches of producer %d", producerID)
 	}
 	return run(ctx, tx, `
 		insert into producers (stream_id, partition, producer_id, epoch, last_sequence, latest_offset, recent)

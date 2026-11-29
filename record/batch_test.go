@@ -548,3 +548,44 @@ func TestReservedAttributesAreReported(t *testing.T) {
 		t.Error("bits 6 and up are reserved")
 	}
 }
+
+// TestKeyOffsets has KeyOffsets tell of each record's offset and key, and
+// step over what it does not need: a record's value and headers are not
+// materialized, so that a caller indexing a log's keys holds the keys alone.
+func TestKeyOffsets(t *testing.T) {
+	b := NewBuilder()
+	b.Add(0, 0, []byte("k0"), []byte("value-0"), []Header{{Key: "h", Value: []byte("v")}})
+	b.Add(1, 1, []byte("k1"), nil, nil)
+	b.Add(2, 2, nil, []byte("value-2"), nil)
+	batch, err := b.Build(42, 1000)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	keys, err := batch.KeyOffsets(1 << 20)
+	if err != nil {
+		t.Fatalf("KeyOffsets: %v", err)
+	}
+	if len(keys) != 3 {
+		t.Fatalf("KeyOffsets returned %d records, want 3", len(keys))
+	}
+	for i, want := range []struct {
+		offset int64
+		key    string
+	}{{42, "k0"}, {43, "k1"}, {44, ""}} {
+		if keys[i].Offset != want.offset {
+			t.Errorf("record %d is at %d, want %d", i, keys[i].Offset, want.offset)
+		}
+		got := ""
+		if keys[i].Key != nil {
+			got = string(keys[i].Key)
+		}
+		if got != want.key {
+			t.Errorf("record %d has key %q, want %q", i, got, want.key)
+		}
+	}
+
+	// A budget too small for the batch is refused, as Records is.
+	if _, err := batch.KeyOffsets(1); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("KeyOffsets with a budget of one byte = %v, want ErrTooLarge", err)
+	}
+}

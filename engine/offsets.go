@@ -3,7 +3,7 @@ package engine
 import (
 	"context"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -67,7 +67,7 @@ func (e *Engine) ListOffsets(ctx context.Context, stream string, offsets []ListO
 			}
 			result.Err = err
 		case o.Timestamp < 0:
-			result.Err = errs.New(errs.InvalidArgument, "timestamp %d asks for a position this engine does not have", o.Timestamp)
+			result.Err = errors.New(errors.InvalidArgument, "timestamp %d asks for a position this engine does not have", o.Timestamp)
 		default:
 			offset, at, found, err := e.store.OffsetForTimestamp(ctx, ref, o.Timestamp)
 			if found {
@@ -112,7 +112,7 @@ func (e *Engine) DeleteRecords(ctx context.Context, stream string, partitions []
 	for i, p := range partitions {
 		result := DeleteRecordsResult{Partition: p.Partition, LowWatermark: -1}
 		if p.Offset < -1 {
-			result.Err = errs.New(errs.OffsetOutOfRange, "offset %d", p.Offset)
+			result.Err = errors.New(errors.OffsetOutOfRange, "offset %d", p.Offset)
 			results[i] = result
 			continue
 		}
@@ -130,7 +130,7 @@ func (e *Engine) DeleteRecords(ctx context.Context, stream string, partitions []
 		}
 		switch {
 		case keep > w.LogEndOffset:
-			result.Err = errs.New(errs.OffsetOutOfRange, "offset %d is beyond the log end offset %d", p.Offset, w.LogEndOffset)
+			result.Err = errors.New(errors.OffsetOutOfRange, "offset %d is beyond the log end offset %d", p.Offset, w.LogEndOffset)
 		case keep <= w.LogStartOffset:
 			// Nothing is below the offset, so the log stays as it
 			// is.

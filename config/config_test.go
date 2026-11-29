@@ -2,10 +2,14 @@ package config
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/riverpondlabs/riverstream"
 )
@@ -205,3 +209,213 @@ func TestLoadRefuses(t *testing.T) {
 		t.Errorf("a file named by the environment and not there was read: %+v", l)
 	}
 }
+
+// TestEveryFileFieldReachesTheBroker has every field a configuration file
+// can name find its way into the broker's config, so that a field added to
+// File is never left unmapped by Broker.
+//
+// The test sets every field of File to a value unlike its default, and
+// checks that the broker's config says so back. A field of File that Broker
+// forgets is found here, and not by a user wondering why a setting does
+// nothing.
+func TestEveryFileFieldReachesTheBroker(t *testing.T) {
+	loaded := &Loaded{File: File{
+		Storage:   Storage{URL: "sqlite:/tmp/every-field.db"},
+		ClusterID: "every-field-cluster",
+		NodeID:    ptrTo(int32(7)),
+		Engine: Engine{
+			DefaultPartitions: ptrTo(int32(11)),
+			AutoCreateTopics:  ptrTo(true),
+			MaxMessageBytes:   ptrTo(12345),
+			Coordinator:       Coordinator{EmptyGroupTTL: ptrTo(30 * time.Minute)},
+		},
+		Listeners: []Listener{{
+			Name:           "every-field",
+			Protocol:       "kafka",
+			Addr:           "127.0.0.1:19999",
+			Advertised:     "every-field:19999",
+			MaxConnections: 77,
+			TLS:            &TLS{Cert: "/tmp/every-field.crt", Key: "/tmp/every-field.key"},
+			Auth:           &Auth{Mechanisms: []string{"PLAIN"}},
+		}},
+		Admin: Admin{Addr: "127.0.0.1:19998"},
+		Log:   Log{Level: "debug"},
+	}}
+	cfg, err := loaded.Broker()
+	if err != nil {
+		t.Fatalf("Broker: %v", err)
+	}
+
+	checks := []struct {
+		what string
+		got  any
+		want any
+	}{
+		{"Storage.URL", cfg.Storage.URL, "sqlite:/tmp/every-field.db"},
+		{"ClusterID", cfg.ClusterID, "every-field-cluster"},
+		{"NodeID", cfg.NodeID, int32(7)},
+		{"Engine.DefaultPartitions", cfg.Engine.DefaultPartitions, int32(11)},
+		{"Engine.AutoCreateStreams", cfg.Engine.AutoCreateStreams, true},
+		{"Engine.MaxMessageBytes", cfg.Engine.MaxMessageBytes, 12345},
+		{"Engine.Coordinator.EmptyGroupTTL", cfg.Engine.Coordinator.EmptyGroupTTL, 30 * time.Minute},
+		{"Admin.Addr", cfg.Admin.Addr, "127.0.0.1:19998"},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("%s = %v, want %v", c.what, c.got, c.want)
+		}
+	}
+	if len(cfg.Listeners) != 1 {
+		t.Fatalf("the broker has %d listeners, want 1", len(cfg.Listeners))
+	}
+	l := cfg.Listeners[0]
+	if l.Name != "every-field" || l.Addr != "127.0.0.1:19999" || l.Advertised != "every-field:19999" || l.MaxConnections != 77 {
+		t.Errorf("the listener is %+v", l)
+	}
+	if l.TLS == nil || l.TLS.CertFile != "/tmp/every-field.crt" || l.TLS.KeyFile != "/tmp/every-field.key" {
+		t.Errorf("the listener's TLS is %+v", l.TLS)
+	}
+	if l.Auth == nil || len(l.Auth.Mechanisms) != 1 || l.Auth.Mechanisms[0] != "PLAIN" {
+		t.Errorf("the listener's auth is %+v", l.Auth)
+	}
+	if level := loaded.File.Log.Level; level != "debug" {
+		t.Errorf("the log level is %q, want debug", level)
+	}
+	if level, err := loaded.Level(); err != nil || level != slog.LevelDebug {
+		t.Errorf("Level() = %v, %v; want debug", level, err)
+	}
+}
+
+// TestEveryConfigFieldComesFromTheFile has every field of the broker's config
+// that a deployment would set be settable from a file, so that a knob added
+// to riverstream.Config is not one only a Go caller can turn.
+//
+// The fields named here are the ones a file can set. A field of Config that
+// is not in this list and is not a default-only field is a knob the file
+// cannot reach: it is either added to the list once the file can set it, or
+// it is left out on purpose, with a reason in the list below.
+func TestEveryConfigFieldComesFromTheFile(t *testing.T) {
+	// The fields a file sets, by their path into riverstream.Config.
+	settable := map[string]bool{
+		"Storage.URL":              true,
+		"ClusterID":                true,
+		"NodeID":                   true,
+		"Engine.DefaultPartitions": true,
+		"Engine.AutoCreateStreams": true,
+		"Engine.MaxMessageBytes":   true,
+		// The coordinator's settings, as far as the file reaches them.
+		"Engine.Coordinator.EmptyGroupTTL": true,
+		"Admin.Addr":                       true,
+	}
+	// The fields a file does not set, and why. A whole group is named by
+	// its prefix, which covers every leaf under it.
+	unsettable := map[string]string{
+		"Engine.MaxTimestampSkew":                  "the engine's own limit; a file does not reach it yet",
+		"Engine.MaxDecodedBytes":                   "the engine's own limit; a file does not reach it yet",
+		"Engine.MaintenanceInterval":               "the engine's own limit; a file does not reach it yet",
+		"Engine.MaxFetchWait":                      "the engine's own limit; a file does not reach it yet",
+		"Engine.MaxFetchBytes":                     "the engine's own limit; a file does not reach it yet",
+		"Engine.Logger":                            "made from the file's log level",
+		"Engine.Coordinator.InitialRebalanceDelay": "the coordinator's own timing; a file does not reach it yet",
+		"Engine.Coordinator.MinSessionTimeout":     "the coordinator's own bound; a file does not reach it yet",
+		"Engine.Coordinator.MaxSessionTimeout":     "the coordinator's own bound; a file does not reach it yet",
+		"Engine.Coordinator.MaxOffsetMetadata":     "the coordinator's own bound; a file does not reach it yet",
+		"Engine.Coordinator.Logger":                "made from the file's log level",
+		"Kafka":                                    "the protocol's settings; a file does not reach them yet",
+		"Listeners":                                "made from the file's listeners",
+		"Logger":                                   "made from the file's log level",
+		"Observer":                                 "an interface a caller implements in Go; a file cannot name one",
+	}
+	// whyUnset says why a leaf is not set by a file: itself, or the group
+	// it is under.
+	whyUnset := func(path string) (string, bool) {
+		if why, ok := unsettable[path]; ok {
+			return why, true
+		}
+		// The nearest ancestor that is named.
+		for cut := strings.LastIndex(path, "."); cut > 0; cut = strings.LastIndex(path[:cut], ".") {
+			if why, ok := unsettable[path[:cut]]; ok {
+				return why + " (" + path[:cut] + ")", true
+			}
+		}
+		return "", false
+	}
+	// Every field of riverstream.Config is either set by a file or named
+	// here as not set, so that a new one is decided about rather than
+	// forgotten.
+	var paths []string
+	var walk func(prefix string, v reflect.Value)
+	walk = func(prefix string, v reflect.Value) {
+		for v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				// A field left nil is a setting all the same: it is
+				// there to be set, and is not the default's value.
+				paths = append(paths, prefix)
+				return
+			}
+			v = v.Elem()
+		}
+		switch v.Kind() {
+		case reflect.Struct:
+			t := v.Type()
+			// A struct with no exported field of its own, such as a
+			// logger or an interface's concrete value, is a leaf: what
+			// it holds is not a setting.
+			exported := false
+			for i := range t.NumField() {
+				if t.Field(i).IsExported() {
+					exported = true
+					break
+				}
+			}
+			if !exported {
+				paths = append(paths, prefix)
+				return
+			}
+			for i := range t.NumField() {
+				name := t.Field(i).Name
+				walk(strings.TrimPrefix(prefix+"."+name, "."), v.Field(i))
+			}
+		case reflect.Interface:
+			paths = append(paths, prefix)
+		default:
+			paths = append(paths, prefix)
+		}
+	}
+	walk("", reflect.ValueOf(riverstream.DefaultConfig()))
+	for _, p := range paths {
+		switch {
+		case settable[p]:
+		default:
+			if _, why := whyUnset(p); !why {
+				t.Errorf("%s is neither set by a file nor named as unsettable: add it to the file, or to the list with why", p)
+			}
+		}
+	}
+	// A name in either list that names no field is a stale entry: a
+	// settable leaf that is gone, or an unsettable name that covers
+	// nothing now.
+	for p := range settable {
+		if !slices.Contains(paths, p) {
+			t.Errorf("settable names %s, which is no field of the config", p)
+		}
+	}
+	for p := range unsettable {
+		if slices.Contains(paths, p) {
+			continue
+		}
+		covered := false
+		for _, leaf := range paths {
+			if strings.HasPrefix(leaf, p+".") {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			t.Errorf("unsettable names %s, which is no field of the config and covers none", p)
+		}
+	}
+}
+
+// ptrTo returns a pointer to v.
+func ptrTo[T any](v T) *T { return &v }

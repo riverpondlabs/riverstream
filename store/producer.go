@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 )
 
@@ -81,20 +81,20 @@ const (
 // whose records are numbered from firstSequence to lastSequence, given the
 // producer's state on the partition.
 //
-// It fails with errs.InvalidProducerEpoch when the batch is from an epoch the
-// producer has superseded, and with errs.OutOfOrderSequence when the batch
+// It fails with errors.InvalidProducerEpoch when the batch is from an epoch the
+// producer has superseded, and with errors.OutOfOrderSequence when the batch
 // does not continue the sequence. A producer the partition has not seen, or
 // one that returned with a newer epoch, continues the sequence from zero.
 func (s *ProducerState) CheckSequence(epoch int16, firstSequence, lastSequence int32) (SequenceDecision, RecentBatch, error) {
 	if s.Epoch >= 0 && s.Epoch != epoch {
 		if epoch < s.Epoch {
-			return 0, RecentBatch{}, errs.New(errs.InvalidProducerEpoch, "epoch %d was superseded by epoch %d", epoch, s.Epoch)
+			return 0, RecentBatch{}, errors.New(errors.InvalidProducerEpoch, "epoch %d was superseded by epoch %d", epoch, s.Epoch)
 		}
 		// A newer epoch starts the sequence over, as a new producer does.
 		if firstSequence == 0 {
 			return AppendSequence, RecentBatch{}, nil
 		}
-		return 0, RecentBatch{}, errs.New(errs.OutOfOrderSequence, "epoch %d restarts at sequence %d rather than 0", epoch, firstSequence)
+		return 0, RecentBatch{}, errors.New(errors.OutOfOrderSequence, "epoch %d restarts at sequence %d rather than 0", epoch, firstSequence)
 	}
 	// Sequence numbers wrap around, so they are compared as unsigned.
 	if uint32(firstSequence) == uint32(s.LastSequence)+1 {
@@ -105,7 +105,7 @@ func (s *ProducerState) CheckSequence(epoch int16, firstSequence, lastSequence i
 			return DuplicateSequence, recent, nil
 		}
 	}
-	return 0, RecentBatch{}, errs.New(errs.OutOfOrderSequence, "sequence %d does not follow %d at epoch %d", firstSequence, s.LastSequence, epoch)
+	return 0, RecentBatch{}, errors.New(errors.OutOfOrderSequence, "sequence %d does not follow %d at epoch %d", firstSequence, s.LastSequence, epoch)
 }
 
 // Advance records that the producer appended a batch with the epoch, which
@@ -220,6 +220,6 @@ func CheckAppend(base int64, batches []*record.Batch, load func(producerID int64
 type ProducerStore interface {
 	// AllocateProducerID returns an id that no producer has been given
 	// before. Ids are not negative and increase. When no id is left it
-	// fails with errs.Unavailable.
+	// fails with errors.Unavailable.
 	AllocateProducerID(ctx context.Context) (int64, error)
 }

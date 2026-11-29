@@ -1,21 +1,37 @@
 # riverstream
 
-Riverstream is a SQLite-backed, Kafka-compatible message broker for tests and
-local data lake sidecars: one static binary, one file of storage, and the
-Kafka clients an application already uses.
+[English](README.md) · [简体中文](README_ZH.md)
+
+Riverstream is a SQLite-backed, Kafka-compatible message broker built for
+tests and local data-lake sidecars: one static binary, one file of storage,
+and the Kafka clients an application already uses.
 
 ```sh
-go run ./cmd/riverstream serve                 # listens on 127.0.0.1:9092, keeps riverstream.db
+go run ./cmd/riverstream serve                 # 127.0.0.1:9092, keeps riverstream.db
 go run ./cmd/riverstream topic create orders   # over the Kafka protocol
 printf 'a=1\nb=2\n' | go run ./cmd/riverstream cat produce orders --key-separator =
 go run ./cmd/riverstream cat consume orders
 ```
 
-Any Kafka client works against it the same way, at `127.0.0.1:9092`:
+Any Kafka client works against it at `127.0.0.1:9092`:
 
 ```sh
 kcat -b 127.0.0.1:9092 -C -t orders -o earliest
 ```
+
+## Why it is shaped this way
+
+- **One binary, one file.** No JVM, no cluster, no ZooKeeper. `sqlite:PATH`
+  is the whole deployment; `memory://` is a broker that keeps nothing.
+- **Wire-compatible, not a mock.** The Kafka protocol is answered at the
+  versions a Kafka 3.9 broker answers, with real consumer-group rebalancing,
+  idempotent producers and SASL over TLS. See
+  [docs/compatibility.md](docs/compatibility.md).
+- **A library first.** The broker embeds in a test binary and starts on an
+  in-memory backend in a few lines.
+- **Small enough to read.** Three layers behind ports — storage, engine,
+  protocol — with dependencies pointing inward only. The reasoning is in
+  [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Running it
 
@@ -39,6 +55,8 @@ engine:
   default_partitions: 3
   auto_create_topics: true
   max_message_bytes: 1048576
+  coordinator:
+    empty_group_ttl: 168h     # forget an abandoned group after a week
 listeners:
   - name: clients
     addr: 0.0.0.0:9092
@@ -66,9 +84,9 @@ cluster's id from its first start; a config naming another id is refused.
 - **TLS**: give a listener `tls.cert` and `tls.key` (PEM). The handshake is
   made before the protocol reads a byte; TLS 1.2 is the oldest served.
 - **SASL**: PLAIN, SCRAM-SHA-256 and SCRAM-SHA-512, by a listener's
-  `auth.mechanisms`. Users are kept in the broker's storage, with a salt and
-  PBKDF2 at 4096 iterations or more; PLAIN checks a salted key too, so no
-  password is stored. Use PLAIN over TLS alone.
+  `auth.mechanisms`. Credentials are kept in the broker's storage as a salt
+  and a PBKDF2-derived key at 4096 iterations or more; PLAIN checks a salted
+  key too, so no password is ever stored. Use PLAIN over TLS alone.
 
   ```sh
   riverstream user add alice                      # every mechanism; asks for the password
@@ -78,21 +96,22 @@ cluster's id from its first start; a config naming another id is refused.
   ```
 
   A user made while the broker serves is let in from then on. Kafka admin
-  clients manage SCRAM credentials over the wire as well, with the
+  clients manage SCRAM credentials over the wire as well, through the
   `AlterUserScramCredentials` and `DescribeUserScramCredentials` APIs.
 
-There is no authorization: anyone a listener lets in can do everything.
-Bind authenticated listeners to the networks that should reach them.
+**There is no authorization.** Anyone a listener lets in can do everything,
+including managing other users' credentials. Bind authenticated listeners to
+the networks that should reach them.
 
 ### Operations endpoint
 
 With `admin.addr` set, the broker serves:
 
-| Path       | What it says                                             |
-|------------|----------------------------------------------------------|
-| `/healthz` | `ok` while the storage answers, 503 otherwise           |
-| `/stats`   | JSON: version, cluster, listeners, streams, groups, counts |
-| `/metrics` | Prometheus: connections, requests and bytes by API      |
+| Path       | What it says                                                |
+|------------|-------------------------------------------------------------|
+| `/healthz` | `ok` while the storage answers, 503 otherwise               |
+| `/stats`   | JSON: version, cluster, listeners, streams, groups, counts   |
+| `/metrics` | Prometheus: connections, requests and bytes by API           |
 
 ### Docker
 
@@ -119,8 +138,11 @@ go b.Run(ctx)
 addr := b.KafkaAddr() // hand this to a Kafka client
 ```
 
-`Broker.Engine()` and `Broker.Store()` give the engine and the storage to a
-caller that would rather do in process what a client does over the wire.
+`Broker.Engine()` gives the engine to a caller that would rather do in
+process what a client does over the wire; `Broker.Store()` gives the storage
+backend. A caller that needs only what the backend has — the users it holds,
+where it keeps its data — asks the engine for it (`Engine.Principals()`,
+`Engine.StorageLocation()`) rather than reaching into the backend directly.
 
 ## What it speaks
 

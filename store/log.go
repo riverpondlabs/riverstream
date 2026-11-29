@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 )
 
@@ -65,14 +65,14 @@ type LogStore interface {
 	// Append appends batches to the partition and assigns their offsets:
 	// the first record of the first batch gets the partition's log end
 	// offset, and every following record the next one. Either every batch
-	// is appended or none is. It fails with errs.UnknownStream or
-	// errs.UnknownPartition if the partition does not exist.
+	// is appended or none is. It fails with errors.UnknownStream or
+	// errors.UnknownPartition if the partition does not exist.
 	//
 	// A batch whose ProducerID is not negative continues an idempotent
 	// producer's sequence on the partition, and Append enforces that. A
 	// batch from an epoch the producer has superseded fails with
-	// errs.InvalidProducerEpoch. One that does not continue the sequence
-	// fails with errs.OutOfOrderSequence. One the producer appended before
+	// errors.InvalidProducerEpoch. One that does not continue the sequence
+	// fails with errors.OutOfOrderSequence. One the producer appended before
 	// is not appended again: the result reports it as a duplicate.
 	//
 	// The batches stay the caller's, bytes included: a backend that keeps
@@ -86,7 +86,7 @@ type LogStore interface {
 	// to at most the limit's MaxBytes, unless the limit asks for the first
 	// batch regardless. offset must lie between the log start offset and
 	// the log end offset, offset included at both ends, or Read fails with
-	// errs.OffsetOutOfRange.
+	// errors.OffsetOutOfRange.
 	Read(ctx context.Context, ref PartitionRef, offset int64, limit ReadLimit) (PartitionData, error)
 
 	// Watermarks returns the bounds of the partition's log.
@@ -106,7 +106,7 @@ type LogStore interface {
 	// which becomes the log start offset unless it is at or below the
 	// current one, in which case nothing changes. newLogStart must not be
 	// negative and may be at most the log end offset, or Truncate fails
-	// with errs.OffsetOutOfRange. The log end offset does not move.
+	// with errors.OffsetOutOfRange. The log end offset does not move.
 	Truncate(ctx context.Context, ref PartitionRef, newLogStart int64) (Watermarks, error)
 
 	// Replace swaps every batch that starts at an offset from from, up to
@@ -115,7 +115,7 @@ type LogStore interface {
 	// becomes the first batch's first offset, or to when there is no
 	// batch. No batch may straddle from or to, and afterwards the batches
 	// must be in order and not overlap; otherwise Replace fails with
-	// errs.InvalidArgument and changes nothing.
+	// errors.InvalidArgument and changes nothing.
 	//
 	// The idempotent producer state of a producer whose latest batch was
 	// replaced is forgotten with it: a batch that no longer exists cannot
@@ -125,5 +125,5 @@ type LogStore interface {
 
 // ErrClosed is what a backend returns from a call made after Close.
 func ErrClosed() error {
-	return errs.New(errs.Unavailable, "the storage backend is closed")
+	return errors.New(errors.Unavailable, "the storage backend is closed")
 }

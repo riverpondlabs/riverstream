@@ -2,11 +2,11 @@ package storetest
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 	"slices"
 	"testing"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
 )
@@ -70,7 +70,7 @@ func testStreams(t *testing.T, open func(*testing.T) store.Store) {
 		s := open(t)
 		first := create(ctx, t, s, "orders", nil)
 		_, err := s.CreateStream(ctx, store.NewStream{Name: "orders", Partitions: 1})
-		wantCode(t, err, errs.StreamExists)
+		wantCode(t, err, errors.StreamExists)
 
 		got, err := s.GetStream(ctx, "orders")
 		wantNoError(t, err)
@@ -83,9 +83,9 @@ func testStreams(t *testing.T, open func(*testing.T) store.Store) {
 		s := open(t)
 		for _, partitions := range []int32{0, -1} {
 			_, err := s.CreateStream(ctx, store.NewStream{Name: "orders", Partitions: partitions})
-			wantCode(t, err, errs.InvalidPartitionCount)
+			wantCode(t, err, errors.InvalidPartitionCount)
 		}
-		if _, err := s.GetStream(ctx, "orders"); !errors.Is(err, errs.UnknownStream) {
+		if _, err := s.GetStream(ctx, "orders"); !stderrors.Is(err, errors.UnknownStream) {
 			t.Errorf("a stream with an invalid partition count exists: %v", err)
 		}
 	})
@@ -106,7 +106,7 @@ func testStreams(t *testing.T, open func(*testing.T) store.Store) {
 			}},
 		}
 		for _, c := range calls {
-			t.Run(c.name, func(t *testing.T) { wantCode(t, c.call(), errs.UnknownStream) })
+			t.Run(c.name, func(t *testing.T) { wantCode(t, c.call(), errors.UnknownStream) })
 		}
 	})
 
@@ -163,8 +163,8 @@ func testStreams(t *testing.T, open func(*testing.T) store.Store) {
 		wantNoError(t, s.DeleteStream(ctx, "orders"))
 
 		_, err := s.GetStream(ctx, "orders")
-		wantCode(t, err, errs.UnknownStream)
-		wantCode(t, s.DeleteStream(ctx, "orders"), errs.UnknownStream)
+		wantCode(t, err, errors.UnknownStream)
+		wantCode(t, s.DeleteStream(ctx, "orders"), errors.UnknownStream)
 		left, err := s.ListStreams(ctx, nil)
 		wantNoError(t, err)
 		if len(left) != 1 || left[0].Name != "clicks" {
@@ -183,7 +183,7 @@ func testStreams(t *testing.T, open func(*testing.T) store.Store) {
 			t.Error("the recreated stream has the deleted stream's ID")
 		}
 		_, err := s.GetStreamByID(ctx, first.ID)
-		wantCode(t, err, errs.UnknownStream)
+		wantCode(t, err, errors.UnknownStream)
 
 		data := read(ctx, t, s, store.PartitionRef{Stream: "orders", Partition: 0}, 0)
 		if len(data.Batches) != 0 || data.LogEndOffset != 0 {

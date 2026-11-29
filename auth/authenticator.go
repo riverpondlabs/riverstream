@@ -2,13 +2,13 @@ package auth
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 	"fmt"
 	"slices"
 	"sync"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -46,7 +46,7 @@ type authenticator struct {
 // credentials to check against.
 func New(cfg Config) (Authenticator, error) {
 	if cfg.Credentials == nil {
-		return nil, errors.New("auth: New needs credentials to check clients against")
+		return nil, stderrors.New("auth: New needs credentials to check clients against")
 	}
 	offered := cfg.Mechanisms
 	if len(offered) == 0 {
@@ -151,7 +151,7 @@ func (e *exchange) fail(reason string) error {
 // and not the client's.
 func (e *exchange) credential(ctx context.Context, mechanism, user string) (Credential, bool, error) {
 	record, err := e.auth.creds.GetPrincipal(ctx, user, mechanism)
-	if errors.Is(err, errs.UnknownPrincipal) {
+	if stderrors.Is(err, errors.UnknownPrincipal) {
 		return e.auth.decoy(mechanism), false, nil
 	}
 	if err != nil {

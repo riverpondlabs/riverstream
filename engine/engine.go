@@ -12,7 +12,7 @@ import (
 // backend. It is safe for concurrent use.
 //
 // Every method reads what it needs from the backend and fails with the codes
-// of package errs. A result that has an error for one partition, such as a
+// of package errors. A result that has an error for one partition, such as a
 // produce to a partition that does not exist, reports it in that partition's
 // place and is not an error of its own.
 type Engine struct {
@@ -53,8 +53,28 @@ func (e *Engine) Coordinator() *coordinator.Coordinator {
 	return e.groups
 }
 
-// Store returns the backend the engine runs on. A caller that needs what only
-// the backend has, such as the users it holds, goes through it.
-func (e *Engine) Store() store.Store {
-	return e.store
+// Principals returns the credentials users authenticate with, and whether the
+// backend keeps any. A caller that manages users over a protocol goes through
+// here rather than to the backend, so that the engine stays the one caller of
+// a Store.
+func (e *Engine) Principals() (store.PrincipalStore, bool) {
+	return store.AsPrincipalStore(e.store)
+}
+
+// StorageLocation returns where the backend keeps its data, and whether it
+// can say. A caller that answers a protocol's question after its log
+// directories goes through here.
+func (e *Engine) StorageLocation() (store.Location, bool) {
+	if l, ok := store.AsLocationStore(e.store); ok {
+		return l.Location(), true
+	}
+	return store.Location{}, false
+}
+
+// Close ends what the engine has in hand: the requests the consumer group
+// coordinator is holding, and its timers. It does not close the backend,
+// which is the caller's that opened it. Close is safe to call more than
+// once.
+func (e *Engine) Close() {
+	e.groups.Close()
 }

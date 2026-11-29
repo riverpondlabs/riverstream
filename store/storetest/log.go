@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
 )
@@ -186,7 +186,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 
 		for _, offset := range []int64{-1, 2, 10} {
 			_, err := s.Read(ctx, ref, offset, store.ReadLimit{MaxBytes: 1 << 20})
-			wantCode(t, err, errs.OffsetOutOfRange)
+			wantCode(t, err, errors.OffsetOutOfRange)
 		}
 	})
 
@@ -259,11 +259,11 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 			{"Replace", func(ref store.PartitionRef) error { return s.Replace(ctx, ref, 0, 0, nil) }},
 		}
 		for _, c := range calls {
-			t.Run(c.name+" on a missing stream", func(t *testing.T) { wantCode(t, c.call(missing), errs.UnknownStream) })
+			t.Run(c.name+" on a missing stream", func(t *testing.T) { wantCode(t, c.call(missing), errors.UnknownStream) })
 			for _, partition := range []int32{3, -1} {
 				ref := store.PartitionRef{Stream: "orders", Partition: partition}
 				t.Run(c.name+" on partition "+strconv.Itoa(int(partition)), func(t *testing.T) {
-					wantCode(t, c.call(ref), errs.UnknownPartition)
+					wantCode(t, c.call(ref), errors.UnknownPartition)
 				})
 			}
 		}
@@ -318,7 +318,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 
 		for _, bad := range []int64{10, -1} {
 			_, err = s.Truncate(ctx, ref, bad)
-			wantCode(t, err, errs.OffsetOutOfRange)
+			wantCode(t, err, errors.OffsetOutOfRange)
 		}
 
 		// Appending continues from where the log left off.
@@ -366,7 +366,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 
 		// Both ends of the range must be inside the log.
 		for _, r := range [][2]int64{{0, 5}, {9, 12}, {10, 9}, {9, 9}} {
-			wantCode(t, s.Replace(ctx, ref, r[0], r[1], nil), errs.InvalidArgument)
+			wantCode(t, s.Replace(ctx, ref, r[0], r[1], nil), errors.InvalidArgument)
 		}
 	})
 
@@ -393,7 +393,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 			{"replacements are out of order", 5, 9, []*record.Batch{oneRecordAt(t, 7, 9), oneRecordAt(t, 6, 8)}},
 		}
 		for _, c := range invalid {
-			t.Run(c.name, func(t *testing.T) { wantCode(t, s.Replace(ctx, ref, c.from, c.to, c.batches), errs.InvalidArgument) })
+			t.Run(c.name, func(t *testing.T) { wantCode(t, s.Replace(ctx, ref, c.from, c.to, c.batches), errors.InvalidArgument) })
 		}
 
 		after := read(ctx, t, s, ref, 0)

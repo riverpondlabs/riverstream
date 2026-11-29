@@ -3,10 +3,10 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"errors"
+	stderrors "errors"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -33,12 +33,12 @@ func partition(ctx context.Context, q rowQuerier, ref store.PartitionRef) (parti
 		left join stream_partitions p on p.stream_id = s.seq and p.partition = ?
 		where s.name = ?`, ref.Partition, ref.Stream).Scan(&streamID, &start, &end, &size)
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return row, errs.New(errs.UnknownStream, "stream %q", ref.Stream)
+	case stderrors.Is(err, sql.ErrNoRows):
+		return row, errors.New(errors.UnknownStream, "stream %q", ref.Stream)
 	case err != nil:
 		return row, wrap(err)
 	case !start.Valid:
-		return row, errs.New(errs.UnknownPartition, "partition %d of stream %q", ref.Partition, ref.Stream)
+		return row, errors.New(errors.UnknownPartition, "partition %d of stream %q", ref.Partition, ref.Stream)
 	}
 	return partitionRow{
 		streamID:   streamID.Int64,
@@ -51,8 +51,8 @@ func streamID(ctx context.Context, q rowQuerier, name string) (int64, error) {
 	var seq int64
 	err := q.QueryRowContext(ctx, `select seq from streams where name = ?`, name).Scan(&seq)
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return 0, errs.New(errs.UnknownStream, "stream %q", name)
+	case stderrors.Is(err, sql.ErrNoRows):
+		return 0, errors.New(errors.UnknownStream, "stream %q", name)
 	case err != nil:
 		return 0, wrap(err)
 	}
@@ -62,7 +62,7 @@ func streamID(ctx context.Context, q rowQuerier, name string) (int64, error) {
 const streamColumns = `id, name, partitions, created_at`
 
 // scanStream reads a stream from a row. A row with nothing in it fails with
-// errs.UnknownStream, without saying which stream.
+// errors.UnknownStream, without saying which stream.
 func scanStream(row interface{ Scan(dest ...any) error }) (store.Stream, error) {
 	var id []byte
 	var name string
@@ -70,12 +70,12 @@ func scanStream(row interface{ Scan(dest ...any) error }) (store.Stream, error) 
 	var createdAt int64
 	err := row.Scan(&id, &name, &partitions, &createdAt)
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return store.Stream{}, errs.Bare(errs.UnknownStream)
+	case stderrors.Is(err, sql.ErrNoRows):
+		return store.Stream{}, errors.Bare(errors.UnknownStream)
 	case err != nil:
 		return store.Stream{}, wrap(err)
 	case len(id) != len(store.StreamID{}):
-		return store.Stream{}, errs.New(errs.Unavailable, "stream %q has an ID of %d bytes, not %d", name, len(id), len(store.StreamID{}))
+		return store.Stream{}, errors.New(errors.Unavailable, "stream %q has an ID of %d bytes, not %d", name, len(id), len(store.StreamID{}))
 	}
 	stream := store.Stream{Name: name, Partitions: partitions, CreatedAt: time.UnixMilli(createdAt).UTC()}
 	copy(stream.ID[:], id)
@@ -85,7 +85,7 @@ func scanStream(row interface{ Scan(dest ...any) error }) (store.Stream, error) 
 // CreateStream creates a stream.
 func (b *Backend) CreateStream(ctx context.Context, ns store.NewStream) (store.Stream, error) {
 	if ns.Partitions <= 0 {
-		return store.Stream{}, errs.New(errs.InvalidPartitionCount, "%d partitions", ns.Partitions)
+		return store.Stream{}, errors.New(errors.InvalidPartitionCount, "%d partitions", ns.Partitions)
 	}
 	// The column keeps whole milliseconds, so the time is cut to them: a
 	// stream read back then has the time it was created with.
@@ -107,7 +107,7 @@ func (b *Backend) CreateStream(ctx context.Context, ns store.NewStream) (store.S
 			return wrap(err)
 		}
 		if n == 0 {
-			return errs.New(errs.StreamExists, "stream %q", ns.Name)
+			return errors.New(errors.StreamExists, "stream %q", ns.Name)
 		}
 		// The transaction holds the write lock, so this is the row
 		// just inserted.
@@ -136,7 +136,7 @@ func (b *Backend) CreateStream(ctx context.Context, ns store.NewStream) (store.S
 // DeleteStream removes a stream with everything kept for it.
 func (b *Backend) DeleteStream(ctx context.Context, name string) error {
 	return update(ctx, b, func(tx *sql.Tx) error {
-		return exec(ctx, tx, errs.New(errs.UnknownStream, "stream %q", name), `delete from streams where name = ?`, name)
+		return exec(ctx, tx, errors.New(errors.UnknownStream, "stream %q", name), `delete from streams where name = ?`, name)
 	})
 }
 
@@ -144,8 +144,8 @@ func (b *Backend) DeleteStream(ctx context.Context, name string) error {
 func (b *Backend) GetStream(ctx context.Context, name string) (store.Stream, error) {
 	return read(ctx, b, func(tx *sql.Tx) (store.Stream, error) {
 		stream, err := scanStream(tx.QueryRowContext(ctx, `select `+streamColumns+` from streams where name = ?`, name))
-		if errors.Is(err, errs.UnknownStream) {
-			return store.Stream{}, errs.New(errs.UnknownStream, "stream %q", name)
+		if stderrors.Is(err, errors.UnknownStream) {
+			return store.Stream{}, errors.New(errors.UnknownStream, "stream %q", name)
 		}
 		return stream, err
 	})
@@ -155,8 +155,8 @@ func (b *Backend) GetStream(ctx context.Context, name string) (store.Stream, err
 func (b *Backend) GetStreamByID(ctx context.Context, id store.StreamID) (store.Stream, error) {
 	return read(ctx, b, func(tx *sql.Tx) (store.Stream, error) {
 		stream, err := scanStream(tx.QueryRowContext(ctx, `select `+streamColumns+` from streams where id = ?`, id[:]))
-		if errors.Is(err, errs.UnknownStream) {
-			return store.Stream{}, errs.New(errs.UnknownStream, "stream with id %s", id)
+		if stderrors.Is(err, errors.UnknownStream) {
+			return store.Stream{}, errors.New(errors.UnknownStream, "stream with id %s", id)
 		}
 		return stream, err
 	})
@@ -192,7 +192,7 @@ func (b *Backend) ListStreams(ctx context.Context, names []string) ([]store.Stre
 			}
 			seen[name] = struct{}{}
 			stream, err := scanStream(tx.QueryRowContext(ctx, `select `+streamColumns+` from streams where name = ?`, name))
-			if errors.Is(err, errs.UnknownStream) {
+			if stderrors.Is(err, errors.UnknownStream) {
 				continue
 			}
 			if err != nil {

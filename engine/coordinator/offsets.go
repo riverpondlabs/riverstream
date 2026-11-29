@@ -2,11 +2,11 @@ package coordinator
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 	"time"
 	"unicode/utf8"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -55,7 +55,7 @@ func (c *Coordinator) Commit(ctx context.Context, req CommitRequest) []CommitRes
 	for i, commit := range req.Commits {
 		results[i].Partition = commit.Partition
 		if commit.Metadata != nil && utf8.RuneCountInString(*commit.Metadata) > c.cfg.MaxOffsetMetadata {
-			results[i].Err = errs.New(errs.OffsetMetadataTooLarge, "%d characters, and the limit is %d", utf8.RuneCountInString(*commit.Metadata), c.cfg.MaxOffsetMetadata)
+			results[i].Err = errors.New(errors.OffsetMetadataTooLarge, "%d characters, and the limit is %d", utf8.RuneCountInString(*commit.Metadata), c.cfg.MaxOffsetMetadata)
 			continue
 		}
 		storable = append(storable, commit)
@@ -78,15 +78,15 @@ func (c *Coordinator) Commit(ctx context.Context, req CommitRequest) []CommitRes
 	case req.Generation < 0 && g.st.State == Empty:
 		// The group only keeps positions: anyone may commit to it.
 	case m == nil:
-		refused = errs.New(errs.UnknownMember, "member %q is not of the group", req.MemberID)
+		refused = errors.New(errors.UnknownMember, "member %q is not of the group", req.MemberID)
 	case req.InstanceID != "" && req.InstanceID != m.InstanceID:
-		refused = errs.New(errs.FencedInstance, "member %q is not instance %q", req.MemberID, req.InstanceID)
+		refused = errors.New(errors.FencedInstance, "member %q is not instance %q", req.MemberID, req.InstanceID)
 	case req.Generation != g.st.Generation:
-		refused = errs.New(errs.IllegalGeneration, "generation %d, where the group is at %d", req.Generation, g.st.Generation)
+		refused = errors.New(errors.IllegalGeneration, "generation %d, where the group is at %d", req.Generation, g.st.Generation)
 	case g.st.State == CompletingRebalance:
 		// The member is of a generation that has not been assigned
 		// yet. What it committed to is being reassigned.
-		refused = errs.Bare(errs.RebalanceInProgress)
+		refused = errors.Bare(errors.RebalanceInProgress)
 	}
 	if refused != nil {
 		return refuse(refused)
@@ -110,7 +110,7 @@ func (c *Coordinator) Commit(ctx context.Context, req CommitRequest) []CommitRes
 // no positions, and that is not an error.
 func (c *Coordinator) FetchOffsets(ctx context.Context, group string, partitions []store.PartitionRef) (map[store.PartitionRef]store.CommittedOffset, error) {
 	committed, err := c.offsets.FetchOffsets(ctx, group, partitions)
-	if errors.Is(err, errs.UnknownGroup) {
+	if stderrors.Is(err, errors.UnknownGroup) {
 		committed = make(map[store.PartitionRef]store.CommittedOffset, len(partitions))
 		for _, ref := range partitions {
 			committed[ref] = store.Uncommitted()

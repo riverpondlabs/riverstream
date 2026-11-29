@@ -2,9 +2,9 @@ package kafka
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 )
 
 // errorCode is an error code, as a Kafka response carries it.
@@ -120,57 +120,57 @@ func codeOf(err error) errorCode {
 	switch {
 	case err == nil:
 		return errNone
-	case errors.Is(err, errs.UnknownStream), errors.Is(err, errs.UnknownPartition):
+	case stderrors.Is(err, errors.UnknownStream), stderrors.Is(err, errors.UnknownPartition):
 		return errUnknownTopicOrPartition
-	case errors.Is(err, errs.StreamExists):
+	case stderrors.Is(err, errors.StreamExists):
 		return errTopicAlreadyExists
-	case errors.Is(err, errs.InvalidStreamName):
+	case stderrors.Is(err, errors.InvalidStreamName):
 		return errInvalidTopic
-	case errors.Is(err, errs.InvalidPartitionCount):
+	case stderrors.Is(err, errors.InvalidPartitionCount):
 		return errInvalidPartitions
-	case errors.Is(err, errs.InvalidConfig):
+	case stderrors.Is(err, errors.InvalidConfig):
 		return errInvalidConfig
-	case errors.Is(err, errs.InvalidArgument):
+	case stderrors.Is(err, errors.InvalidArgument):
 		return errInvalidRequest
-	case errors.Is(err, errs.OffsetOutOfRange):
+	case stderrors.Is(err, errors.OffsetOutOfRange):
 		return errOffsetOutOfRange
-	case errors.Is(err, errs.RecordTooLarge):
+	case stderrors.Is(err, errors.RecordTooLarge):
 		return errMessageTooLarge
-	case errors.Is(err, errs.InvalidRecord):
+	case stderrors.Is(err, errors.InvalidRecord):
 		return errInvalidRecord
-	case errors.Is(err, errs.CorruptRecord):
+	case stderrors.Is(err, errors.CorruptRecord):
 		return errCorruptMessage
-	case errors.Is(err, errs.InvalidTimestamp):
+	case stderrors.Is(err, errors.InvalidTimestamp):
 		return errInvalidTimestamp
-	case errors.Is(err, errs.OutOfOrderSequence):
+	case stderrors.Is(err, errors.OutOfOrderSequence):
 		return errOutOfOrderSequence
-	case errors.Is(err, errs.InvalidProducerEpoch):
+	case stderrors.Is(err, errors.InvalidProducerEpoch):
 		return errInvalidProducerEpoch
-	case errors.Is(err, errs.OffsetMetadataTooLarge):
+	case stderrors.Is(err, errors.OffsetMetadataTooLarge):
 		return errOffsetMetadataTooLarge
-	case errors.Is(err, errs.UnknownGroup):
+	case stderrors.Is(err, errors.UnknownGroup):
 		return errGroupNotFound
-	case errors.Is(err, errs.UnknownMember):
+	case stderrors.Is(err, errors.UnknownMember):
 		return errUnknownMember
-	case errors.Is(err, errs.IllegalGeneration):
+	case stderrors.Is(err, errors.IllegalGeneration):
 		return errIllegalGeneration
-	case errors.Is(err, errs.RebalanceInProgress):
+	case stderrors.Is(err, errors.RebalanceInProgress):
 		return errRebalanceInProgress
-	case errors.Is(err, errs.FencedInstance):
+	case stderrors.Is(err, errors.FencedInstance):
 		return errFencedInstance
-	case errors.Is(err, errs.InvalidSessionTimeout):
+	case stderrors.Is(err, errors.InvalidSessionTimeout):
 		return errInvalidSessionTimeout
-	case errors.Is(err, errs.GroupNotEmpty):
+	case stderrors.Is(err, errors.GroupNotEmpty):
 		return errNonEmptyGroup
-	case errors.Is(err, errs.MemberIDRequired):
+	case stderrors.Is(err, errors.MemberIDRequired):
 		return errMemberIDRequired
-	case errors.Is(err, errs.InconsistentProtocol):
+	case stderrors.Is(err, errors.InconsistentProtocol):
 		return errInconsistentProtocol
-	case errors.Is(err, errs.Unsupported):
+	case stderrors.Is(err, errors.Unsupported):
 		return errUnsupportedVersion
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+	case stderrors.Is(err, context.DeadlineExceeded), stderrors.Is(err, context.Canceled):
 		return errRequestTimedOut
-	case errors.Is(err, errs.Conflict):
+	case stderrors.Is(err, errors.Conflict):
 		return errCoordinatorNotAvailable
 	default:
 		return errUnknownServerError
@@ -181,7 +181,7 @@ func codeOf(err error) errorCode {
 // written to is a storage error, which a client reports rather than retries
 // blind.
 func storageCodeOf(err error) errorCode {
-	if errors.Is(err, errs.Unavailable) {
+	if stderrors.Is(err, errors.Unavailable) {
 		return errKafkaStorageError
 	}
 	return codeOf(err)

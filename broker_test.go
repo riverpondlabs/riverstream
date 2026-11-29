@@ -10,7 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -25,7 +25,7 @@ import (
 
 	"github.com/riverpondlabs/riverstream"
 	"github.com/riverpondlabs/riverstream/auth"
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/internal/kafkaclient"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
@@ -412,7 +412,7 @@ func TestClusterIDIsKept(t *testing.T) {
 	_ = b.Close()
 	// Unknown schemes are refused by the default registry, and the known
 	// ones are served by it.
-	if _, err := riverstream.DefaultRegistry().Open(context.Background(), "ftp://x"); !errors.Is(err, errs.Unsupported) {
+	if _, err := riverstream.DefaultRegistry().Open(context.Background(), "ftp://x"); !stderrors.Is(err, errors.Unsupported) {
 		t.Errorf("an unknown scheme: %v", err)
 	}
 }
@@ -587,13 +587,13 @@ func TestBrokerAuthenticatesEveryMechanism(t *testing.T) {
 		c.Close()
 		// A wrong password is refused.
 		c = dial(t, b.KafkaAddr(), nil)
-		if err := c.Authenticate(ctx, kafkaclient.Credentials{Mechanism: mechanism, User: "alice", Password: "wrong"}); !errors.Is(err, kafkaclient.ErrAuthenticationFailed) {
+		if err := c.Authenticate(ctx, kafkaclient.Credentials{Mechanism: mechanism, User: "alice", Password: "wrong"}); !stderrors.Is(err, kafkaclient.ErrAuthenticationFailed) {
 			t.Errorf("%s: a wrong password: %v, want it refused", mechanism, err)
 		}
 		c.Close()
 	}
 	c := dial(t, b.KafkaAddr(), nil)
-	if err := c.Authenticate(ctx, kafkaclient.Credentials{Mechanism: "GSSAPI", User: "alice", Password: "x"}); !errors.Is(err, kafkaclient.ErrAuthenticationFailed) {
+	if err := c.Authenticate(ctx, kafkaclient.Credentials{Mechanism: "GSSAPI", User: "alice", Password: "x"}); !stderrors.Is(err, kafkaclient.ErrAuthenticationFailed) {
 		t.Errorf("a mechanism the broker does not speak: %v", err)
 	}
 	c.Close()

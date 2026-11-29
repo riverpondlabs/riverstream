@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"math"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/record"
@@ -12,6 +11,12 @@ import (
 // compactBatchRecords is how many surviving records a compaction puts in one
 // batch at most.
 const compactBatchRecords = 1000
+
+// compactReadBytes bounds how much of a log one compaction decodes at a
+// time. A partition is read a window at a time, so that compacting a large
+// log does not hold all of it in memory at once. It is a variable so that a
+// test can shrink the window and exercise the seams between them.
+var compactReadBytes = 8 << 20
 
 // RunMaintenance removes records that have outlived their stream's retention
 // and compacts compacted streams, every Config.MaintenanceInterval, until
@@ -111,26 +116,41 @@ func (e *Engine) expireByTime(ctx context.Context, ref store.PartitionRef, reten
 }
 
 // expireBySize removes the oldest records until what is left fits in the
-// size.
+// size. The log is read a window at a time, so that a large partition is
+// not held in memory at once to find where its tail begins.
 func (e *Engine) expireBySize(ctx context.Context, ref store.PartitionRef, limit int64) error {
 	w, err := e.store.Watermarks(ctx, ref)
 	if err != nil || w.SizeBytes <= limit || w.LogEndOffset == w.LogStartOffset {
 		return err
 	}
-	// The newest batches are kept until the next one would not fit.
-	data, err := e.store.Read(ctx, ref, w.LogStartOffset, store.ReadLimit{MaxBytes: math.MaxInt32, MinOneBatch: true})
-	if err != nil {
-		return err
+	// What the whole log holds, and where each batch starts, read a
+	// window at a time. The newest batches are kept until the next one
+	// would not fit, which is found by walking the batches back from the
+	// end once their sizes are known.
+	var starts []int64
+	var sizes []int64
+	for offset := w.LogStartOffset; offset < w.LogEndOffset; {
+		data, readErr := e.store.Read(ctx, ref, offset, store.ReadLimit{MaxBytes: compactReadBytes, MinOneBatch: true})
+		if readErr != nil {
+			return readErr
+		}
+		if len(data.Batches) == 0 {
+			break
+		}
+		for _, b := range data.Batches {
+			starts = append(starts, b.BaseOffset)
+			sizes = append(sizes, int64(b.Size()))
+			offset = b.LastOffset() + 1
+		}
 	}
 	start := w.LogEndOffset
 	var kept int64
-	for i := len(data.Batches) - 1; i >= 0; i-- {
-		size := int64(data.Batches[i].Size())
-		if kept+size > limit {
+	for i := len(sizes) - 1; i >= 0; i-- {
+		if kept+sizes[i] > limit {
 			break
 		}
-		kept += size
-		start = data.Batches[i].BaseOffset
+		kept += sizes[i]
+		start = starts[i]
 	}
 	if start <= w.LogStartOffset {
 		return nil
@@ -142,6 +162,12 @@ func (e *Engine) expireBySize(ctx context.Context, ref store.PartitionRef, limit
 // compact rewrites a compacted partition, keeping of each key only its
 // latest record. The last batch is left as it is: records are still being
 // appended after it, and it is the one whose keys may still change.
+//
+// The work is done in two passes over the log, a window of batches at a
+// time, so that the whole of a large partition is never held in memory at
+// once. The first pass finds where each key's latest record is; the second
+// rewrites each batch that has a record to drop. What the passes hold is the
+// keys of the partition, which is what the answer needs, and not its values.
 func (e *Engine) compact(ctx context.Context, ref store.PartitionRef) error {
 	w, err := e.store.Watermarks(ctx, ref)
 	if err != nil {
@@ -151,69 +177,120 @@ func (e *Engine) compact(ctx context.Context, ref store.PartitionRef) error {
 	if w.LogEndOffset-w.LogStartOffset < 2 {
 		return nil
 	}
-	data, err := e.store.Read(ctx, ref, w.LogStartOffset, store.ReadLimit{MaxBytes: math.MaxInt32, MinOneBatch: true})
+
+	// Pass one: where each key's latest record is, over the whole log. The
+	// keys are copied, as the batch they were read in is let go with its
+	// window.
+	latest, active, err := e.latestKeys(ctx, ref, w)
 	if err != nil {
 		return err
 	}
-	if len(data.Batches) < 2 {
+	if active <= w.LogStartOffset {
+		// One batch holds the whole log, or nothing does: the active
+		// batch is never cleaned.
 		return nil
 	}
-	records, err := allRecords(data.Batches)
-	if err != nil {
-		return err
-	}
 
-	// The offset of each key's latest record, the active batch's records
-	// included: a record before the active batch survives only if it is
-	// the latest.
-	latest := make(map[string]int64)
-	for _, r := range records {
-		if r.Key != nil {
-			latest[string(r.Key)] = r.Offset
+	// Pass two: rewrite what lies before the active batch, a window of
+	// batches at a time. The survivors of a window are packed together, as
+	// they were when the whole log was rewritten at once, so that many
+	// small batches of a few surviving records each become a few large
+	// ones. A window where every record survives is left as it is.
+	offset := w.LogStartOffset
+	for offset < active {
+		data, err := e.store.Read(ctx, ref, offset, store.ReadLimit{MaxBytes: compactReadBytes, MinOneBatch: true})
+		if err != nil {
+			return err
 		}
+		if len(data.Batches) == 0 {
+			return nil
+		}
+		// The window ends at the active batch at the latest: it is
+		// never rewritten.
+		batches := data.Batches
+		if last := batches[len(batches)-1]; last.LastOffset()+1 > active {
+			cut := 0
+			for cut < len(batches) && batches[cut].BaseOffset < active {
+				cut++
+			}
+			if cut == 0 {
+				// The window starts at the active batch: the
+				// rest of the log is never cleaned.
+				return nil
+			}
+			batches = batches[:cut]
+		}
+		windowEnd := batches[len(batches)-1].LastOffset() + 1
+		// What survives the window, and whether all of it does.
+		var kept []record.Record
+		before := 0
+		for _, b := range batches {
+			surviving, err := e.surviving(b, latest)
+			if err != nil {
+				return err
+			}
+			before += int(b.LastOffset()-b.BaseOffset) + 1
+			kept = append(kept, surviving...)
+		}
+		if len(kept) == before {
+			// Everything in the window survives: it stays.
+			offset = windowEnd
+			continue
+		}
+		if err := e.store.Replace(ctx, ref, offset, windowEnd, rebuild(kept)); err != nil {
+			return err
+		}
+		offset = windowEnd
 	}
-	active := data.Batches[len(data.Batches)-1].BaseOffset
-	var kept []record.Record
+	return nil
+}
+
+// surviving is the records of the batch that compact keeps: those with no
+// key, and those that are the latest of theirs.
+func (e *Engine) surviving(b *record.Batch, latest map[string]int64) ([]record.Record, error) {
+	records, err := b.RecordsLimit(e.cfg.MaxDecodedBytes)
+	if err != nil {
+		return nil, decodeError(err)
+	}
+	kept := records[:0:0]
 	for _, r := range records {
-		if r.Offset >= active {
-			break
-		}
 		if r.Key == nil || latest[string(r.Key)] == r.Offset {
 			kept = append(kept, r)
 		}
 	}
-	if len(kept) == 0 {
-		// Nothing before the active batch is worth keeping.
-		return e.store.Replace(ctx, ref, w.LogStartOffset, active, nil)
-	}
-	if len(kept) == countBefore(records, active) {
-		// Everything survives, so there is nothing to rewrite.
-		return nil
-	}
-	return e.store.Replace(ctx, ref, w.LogStartOffset, active, rebuild(kept))
+	return kept, nil
 }
 
-// allRecords reads the records of every batch, in order.
-func allRecords(batches []*record.Batch) ([]record.Record, error) {
-	var records []record.Record
-	for _, b := range batches {
-		rs, err := b.Records()
+// latestKeys reads the log a window at a time and returns, for every key,
+// the offset of its latest record, and where the active batch starts.
+func (e *Engine) latestKeys(ctx context.Context, ref store.PartitionRef, w store.Watermarks) (map[string]int64, int64, error) {
+	latest := make(map[string]int64)
+	active := w.LogEndOffset
+	for offset := w.LogStartOffset; offset < w.LogEndOffset; {
+		data, err := e.store.Read(ctx, ref, offset, store.ReadLimit{MaxBytes: compactReadBytes, MinOneBatch: true})
 		if err != nil {
-			return nil, decodeError(err)
+			return nil, 0, err
 		}
-		records = append(records, rs...)
-	}
-	return records, nil
-}
-
-// countBefore is how many of the records lie before an offset.
-func countBefore(records []record.Record, offset int64) int {
-	for i, r := range records {
-		if r.Offset >= offset {
-			return i
+		if len(data.Batches) == 0 {
+			break
+		}
+		for _, b := range data.Batches {
+			active = b.BaseOffset
+			keys, err := b.KeyOffsets(e.cfg.MaxDecodedBytes)
+			if err != nil {
+				return nil, 0, decodeError(err)
+			}
+			for _, k := range keys {
+				if k.Key != nil {
+					// The key is copied: it names the batch's
+					// decoded bytes, which go with the window.
+					latest[string(k.Key)] = k.Offset
+				}
+			}
+			offset = b.LastOffset() + 1
 		}
 	}
-	return len(records)
+	return latest, active, nil
 }
 
 // rebuild packs surviving records into new batches that keep their offsets

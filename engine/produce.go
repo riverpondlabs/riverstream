@@ -2,10 +2,10 @@ package engine
 
 import (
 	"context"
-	"errors"
+	stderrors "errors"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
 )
@@ -99,7 +99,7 @@ func (e *Engine) produceStream(ctx context.Context, s ProduceStream, now time.Ti
 
 func (e *Engine) producePartition(ctx context.Context, stream string, p ProducePartition, s streamSettings, now time.Time) PartitionResult {
 	if len(p.Batches) == 0 {
-		return failedPartition(errs.New(errs.InvalidRecord, "there is no batch"))
+		return failedPartition(errors.New(errors.InvalidRecord, "there is no batch"))
 	}
 	// Nothing is appended until every batch has been checked.
 	appended := make([]*record.Batch, len(p.Batches))
@@ -115,7 +115,7 @@ func (e *Engine) producePartition(ctx context.Context, stream string, p ProduceP
 	if err != nil {
 		// A stream that is gone behind the engine's back is not cached
 		// as one that is there.
-		if errors.Is(err, errs.UnknownStream) {
+		if stderrors.Is(err, errors.UnknownStream) {
 			e.cache.remove(stream)
 		}
 		return failedPartition(err)
@@ -140,15 +140,15 @@ func (e *Engine) producePartition(ctx context.Context, stream string, p ProduceP
 func (e *Engine) checkBatch(batch *record.Batch, s streamSettings, now time.Time) (*record.Batch, error) {
 	switch {
 	case batch == nil:
-		return nil, errs.New(errs.InvalidRecord, "there is no batch")
+		return nil, errors.New(errors.InvalidRecord, "there is no batch")
 	case batch.Size() > s.maxMessageBytes:
-		return nil, errs.New(errs.RecordTooLarge, "a batch of %d bytes, where the stream takes %d", batch.Size(), s.maxMessageBytes)
+		return nil, errors.New(errors.RecordTooLarge, "a batch of %d bytes, where the stream takes %d", batch.Size(), s.maxMessageBytes)
 	case batch.BaseOffset != 0:
-		return nil, errs.New(errs.InvalidRecord, "its base offset is %d, where a produced batch starts at 0", batch.BaseOffset)
+		return nil, errors.New(errors.InvalidRecord, "its base offset is %d, where a produced batch starts at 0", batch.BaseOffset)
 	case batch.Attributes.Control(), batch.Attributes.Transactional(), batch.Attributes.Reserved():
-		return nil, errs.New(errs.InvalidRecord, "its attributes are %#04x, which mark it as a control or transactional batch, or one of a kind this engine does not know", int16(batch.Attributes))
+		return nil, errors.New(errors.InvalidRecord, "its attributes are %#04x, which mark it as a control or transactional batch, or one of a kind this engine does not know", int16(batch.Attributes))
 	case batch.ProducerID >= 0 && (batch.ProducerEpoch < 0 || batch.BaseSequence < 0):
-		return nil, errs.New(errs.InvalidRecord, "it names producer %d without an epoch and a sequence", batch.ProducerID)
+		return nil, errors.New(errors.InvalidRecord, "it names producer %d without an epoch and a sequence", batch.ProducerID)
 	}
 
 	records, err := batch.RecordsLimit(e.cfg.MaxDecodedBytes)
@@ -158,23 +158,23 @@ func (e *Engine) checkBatch(batch *record.Batch, s streamSettings, now time.Time
 	// The header says how many records there are, and the records have
 	// to agree.
 	if len(records) == 0 || int64(len(records)) != int64(batch.LastOffsetDelta)+1 {
-		return nil, errs.New(errs.InvalidRecord, "%d records, where its last offset delta says %d", len(records), int64(batch.LastOffsetDelta)+1)
+		return nil, errors.New(errors.InvalidRecord, "%d records, where its last offset delta says %d", len(records), int64(batch.LastOffsetDelta)+1)
 	}
 
 	logStamps := s.timestampType == record.LogAppendTime
 	for i, r := range records {
 		switch {
 		case s.compact && r.Key == nil:
-			return nil, errs.New(errs.InvalidRecord, "record %d has no key, on a stream that is compacted", i)
+			return nil, errors.New(errors.InvalidRecord, "record %d has no key, on a stream that is compacted", i)
 		case logStamps:
 			// The log's time replaces the producer's, so the
 			// producer's is not judged.
 		case r.Timestamp < 0:
-			return nil, errs.New(errs.InvalidTimestamp, "record %d has the timestamp %d", i, r.Timestamp)
+			return nil, errors.New(errors.InvalidTimestamp, "record %d has the timestamp %d", i, r.Timestamp)
 		case r.Timestamp > now.Add(e.cfg.MaxTimestampSkew).UnixMilli():
-			return nil, errs.New(errs.InvalidTimestamp, "record %d has the timestamp %d, more than %s ahead", i, r.Timestamp, e.cfg.MaxTimestampSkew)
+			return nil, errors.New(errors.InvalidTimestamp, "record %d has the timestamp %d, more than %s ahead", i, r.Timestamp, e.cfg.MaxTimestampSkew)
 		case s.compact && i > 0 && r.Timestamp < records[i-1].Timestamp:
-			return nil, errs.New(errs.InvalidRecord, "record %d has the timestamp %d, before the %d of the record before it, on a stream that is compacted", i, r.Timestamp, records[i-1].Timestamp)
+			return nil, errors.New(errors.InvalidRecord, "record %d has the timestamp %d, before the %d of the record before it, on a stream that is compacted", i, r.Timestamp, records[i-1].Timestamp)
 		}
 	}
 	if !logStamps {
@@ -186,12 +186,12 @@ func (e *Engine) checkBatch(batch *record.Batch, s streamSettings, now time.Time
 // decodeError gives a failure to decode a batch its code.
 func decodeError(err error) error {
 	switch {
-	case errors.Is(err, record.ErrTooLarge):
-		return errs.Wrap(err, errs.RecordTooLarge)
-	case errors.Is(err, record.ErrCRCMismatch):
-		return errs.Wrap(err, errs.CorruptRecord)
+	case stderrors.Is(err, record.ErrTooLarge):
+		return errors.Wrap(err, errors.RecordTooLarge)
+	case stderrors.Is(err, record.ErrCRCMismatch):
+		return errors.Wrap(err, errors.CorruptRecord)
 	default:
-		return errs.Wrap(err, errs.InvalidRecord)
+		return errors.Wrap(err, errors.InvalidRecord)
 	}
 }
 

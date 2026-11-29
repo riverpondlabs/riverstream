@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
 )
@@ -48,7 +48,7 @@ func testProducers(t *testing.T, open func(*testing.T) store.Store) {
 
 		// A gap in the sequence is out of order.
 		_, err := s.Append(ctx, ref, []*record.Batch{idempotent(t, producer, 0, 10, 1)})
-		wantCode(t, err, errs.OutOfOrderSequence)
+		wantCode(t, err, errors.OutOfOrderSequence)
 
 		// Five more batches fill the producer's memory of its own
 		// batches, sequences 5 to 14, at offsets 5 to 14.
@@ -57,7 +57,7 @@ func testProducers(t *testing.T, open func(*testing.T) store.Store) {
 		}
 		// A retry of a batch from further back is out of order...
 		_, err = s.Append(ctx, ref, []*record.Batch{idempotent(t, producer, 0, 0, 3)})
-		wantCode(t, err, errs.OutOfOrderSequence)
+		wantCode(t, err, errors.OutOfOrderSequence)
 		// ...while the last five batches are still recognised, wherever
 		// in them the batch lies.
 		checkAppend(t, mustAppend(ctx, t, s, ref, idempotent(t, producer, 0, 5, 2)), appendResult{base: 5, logEnd: 15, duplicate: true})
@@ -66,11 +66,11 @@ func testProducers(t *testing.T, open func(*testing.T) store.Store) {
 		// A newer epoch starts the sequence over, from zero.
 		checkAppend(t, mustAppend(ctx, t, s, ref, idempotent(t, producer, 1, 0, 1)), appendResult{base: 15, logEnd: 16})
 		_, err = s.Append(ctx, ref, []*record.Batch{idempotent(t, producer, 2, 7, 1)})
-		wantCode(t, err, errs.OutOfOrderSequence)
+		wantCode(t, err, errors.OutOfOrderSequence)
 		// A batch that would have continued the old epoch's sequence is
 		// fenced.
 		_, err = s.Append(ctx, ref, []*record.Batch{idempotent(t, producer, 0, 15, 1)})
-		wantCode(t, err, errs.InvalidProducerEpoch)
+		wantCode(t, err, errors.InvalidProducerEpoch)
 		checkAppend(t, mustAppend(ctx, t, s, ref, idempotent(t, producer, 1, 1, 1)), appendResult{base: 16, logEnd: 17})
 	})
 
@@ -80,7 +80,7 @@ func testProducers(t *testing.T, open func(*testing.T) store.Store) {
 		ref := store.PartitionRef{Stream: "orders", Partition: 0}
 
 		_, err := s.Append(ctx, ref, []*record.Batch{idempotent(t, 1, 0, 5, 1)})
-		wantCode(t, err, errs.OutOfOrderSequence)
+		wantCode(t, err, errors.OutOfOrderSequence)
 		checkAppend(t, mustAppend(ctx, t, s, ref, idempotent(t, 1, 0, 0, 1)), appendResult{base: 0, logEnd: 1})
 	})
 
@@ -130,7 +130,7 @@ func testProducers(t *testing.T, open func(*testing.T) store.Store) {
 		third := idempotent(t, 1, 0, 4, 2)
 		gap := idempotent(t, 1, 0, 9, 2)
 		_, err := s.Append(ctx, ref, []*record.Batch{third, gap})
-		wantCode(t, err, errs.OutOfOrderSequence)
+		wantCode(t, err, errors.OutOfOrderSequence)
 		checkAppend(t, mustAppend(ctx, t, s, ref, third), appendResult{base: 4, logEnd: 6})
 
 		// A batch repeated within one append is a duplicate, and neither

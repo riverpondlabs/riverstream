@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
+	stderrors "errors"
 	"hash/crc32"
 	"testing"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 )
 
@@ -89,26 +89,26 @@ func TestProduceReportsABatchItCannotTake(t *testing.T) {
 		name   string
 		stream string
 		batch  *record.Batch
-		want   errs.Code
+		want   errors.Code
 	}{
-		{"no batch", "plain", nil, errs.InvalidRecord},
-		{"too large", "plain", large, errs.RecordTooLarge},
-		{"too large once decoded", "plain", mustBuild(record.NewBuilder().SetCompression(record.Gzip).Add(0, 0, nil, bytes.Repeat([]byte{0}, 1000), nil), 0, 1000), errs.RecordTooLarge},
-		{"a base offset", "plain", mustBuild(record.NewBuilder().Add(0, 0, nil, []byte("v"), nil), 5, 1000), errs.InvalidRecord},
-		{"a control batch", "plain", withAttributes(one("k", "v"), 0x20), errs.InvalidRecord},
-		{"a transactional batch", "plain", withAttributes(one("k", "v"), 0x10), errs.InvalidRecord},
-		{"a reserved attribute", "plain", withAttributes(one("k", "v"), 0x40), errs.InvalidRecord},
-		{"a producer without a sequence", "plain", mustBuild(record.NewBuilder().SetProducer(1, 0, -1).Add(0, 0, nil, []byte("v"), nil), 0, 1000), errs.InvalidRecord},
-		{"a producer without an epoch", "plain", mustBuild(record.NewBuilder().SetProducer(1, -1, 0).Add(0, 0, nil, []byte("v"), nil), 0, 1000), errs.InvalidRecord},
-		{"a negative timestamp", "plain", stamped(-1, "k", "v"), errs.InvalidTimestamp},
-		{"a timestamp too far ahead", "plain", stamped(now.Add(2*time.Hour).UnixMilli(), "k", "v"), errs.InvalidTimestamp},
-		{"no key on a compacted stream", "orders", mustBuild(record.NewBuilder().Add(0, 0, nil, []byte("v"), nil), 0, 1000), errs.InvalidRecord},
-		{"timestamps out of order on a compacted stream", "orders", mustBuild(record.NewBuilder().Add(0, 0, []byte("k"), []byte("v"), nil).Add(1, -5, []byte("j"), []byte("w"), nil), 0, 1000), errs.InvalidRecord},
+		{"no batch", "plain", nil, errors.InvalidRecord},
+		{"too large", "plain", large, errors.RecordTooLarge},
+		{"too large once decoded", "plain", mustBuild(record.NewBuilder().SetCompression(record.Gzip).Add(0, 0, nil, bytes.Repeat([]byte{0}, 1000), nil), 0, 1000), errors.RecordTooLarge},
+		{"a base offset", "plain", mustBuild(record.NewBuilder().Add(0, 0, nil, []byte("v"), nil), 5, 1000), errors.InvalidRecord},
+		{"a control batch", "plain", withAttributes(one("k", "v"), 0x20), errors.InvalidRecord},
+		{"a transactional batch", "plain", withAttributes(one("k", "v"), 0x10), errors.InvalidRecord},
+		{"a reserved attribute", "plain", withAttributes(one("k", "v"), 0x40), errors.InvalidRecord},
+		{"a producer without a sequence", "plain", mustBuild(record.NewBuilder().SetProducer(1, 0, -1).Add(0, 0, nil, []byte("v"), nil), 0, 1000), errors.InvalidRecord},
+		{"a producer without an epoch", "plain", mustBuild(record.NewBuilder().SetProducer(1, -1, 0).Add(0, 0, nil, []byte("v"), nil), 0, 1000), errors.InvalidRecord},
+		{"a negative timestamp", "plain", stamped(-1, "k", "v"), errors.InvalidTimestamp},
+		{"a timestamp too far ahead", "plain", stamped(now.Add(2*time.Hour).UnixMilli(), "k", "v"), errors.InvalidTimestamp},
+		{"no key on a compacted stream", "orders", mustBuild(record.NewBuilder().Add(0, 0, nil, []byte("v"), nil), 0, 1000), errors.InvalidRecord},
+		{"timestamps out of order on a compacted stream", "orders", mustBuild(record.NewBuilder().Add(0, 0, []byte("k"), []byte("v"), nil).Add(1, -5, []byte("j"), []byte("w"), nil), 0, 1000), errors.InvalidRecord},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			result := e.Produce(ctx, ProduceRequest{Streams: []ProduceStream{{Name: c.stream, Partitions: []ProducePartition{{Batches: []*record.Batch{c.batch}}}}}})[0].Partitions[0]
-			if !errors.Is(result.Err, c.want) {
+			if !stderrors.Is(result.Err, c.want) {
 				t.Errorf("err = %v, want %v", result.Err, c.want)
 			}
 			if result.BaseOffset != -1 || result.LogStartOffset != -1 || result.LogAppendTime != -1 {
@@ -146,7 +146,7 @@ func TestProduceAppendsTheOthersAroundABatchItCannotTake(t *testing.T) {
 	if results[0].BaseOffset != 0 || results[0].Err != nil {
 		t.Errorf("the first batch: %+v", results[0])
 	}
-	if !errors.Is(results[1].Err, errs.RecordTooLarge) {
+	if !stderrors.Is(results[1].Err, errors.RecordTooLarge) {
 		t.Errorf("the large batch: %+v, want RecordTooLarge", results[1])
 	}
 	// The refused batch took no offset.
@@ -195,7 +195,7 @@ func TestProduceAnIdempotentProducer(t *testing.T) {
 	}
 	// A gap in its sequence is out of order.
 	result = e.Produce(ctx, ProduceRequest{Streams: []ProduceStream{{Name: "orders", Partitions: []ProducePartition{{Batches: []*record.Batch{idempotentOne(id, epoch, 5, "c")}}}}}})[0].Partitions[0]
-	if !errors.Is(result.Err, errs.OutOfOrderSequence) {
+	if !stderrors.Is(result.Err, errors.OutOfOrderSequence) {
 		t.Errorf("a batch out of sequence: err = %v, want OutOfOrderSequence", result.Err)
 	}
 	if records, _ := read(ctx, t, e, "orders", 0, 0); !equalStrings(values(records), []string{"a", "b"}) {
@@ -213,11 +213,11 @@ func TestProduceToAStreamThatIsNotThere(t *testing.T) {
 		{Name: "orders", Partitions: []ProducePartition{{Partition: 3, Batches: []*record.Batch{one("c", "3")}}}},
 	}})
 	for i, p := range results[0].Partitions {
-		if !errors.Is(p.Err, errs.UnknownStream) {
+		if !stderrors.Is(p.Err, errors.UnknownStream) {
 			t.Errorf("a missing stream, partition %d: err = %v, want UnknownStream", i, p.Err)
 		}
 	}
-	if p := results[1].Partitions[0]; !errors.Is(p.Err, errs.UnknownPartition) {
+	if p := results[1].Partitions[0]; !stderrors.Is(p.Err, errors.UnknownPartition) {
 		t.Errorf("a missing partition: err = %v, want UnknownPartition", p.Err)
 	}
 }

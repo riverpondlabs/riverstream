@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/riverpondlabs/riverstream"
 	"github.com/riverpondlabs/riverstream/auth"
@@ -60,6 +61,18 @@ type Engine struct {
 	AutoCreateTopics *bool `yaml:"auto_create_topics"`
 	// MaxMessageBytes is the largest batch of records a topic takes.
 	MaxMessageBytes *int `yaml:"max_message_bytes"`
+	// Coordinator configures the consumer group coordinator. A field left
+	// nil is the coordinator's default.
+	Coordinator Coordinator `yaml:"coordinator"`
+}
+
+// Coordinator configures the consumer group coordinator.
+type Coordinator struct {
+	// EmptyGroupTTL is how long a group with no member and no committed
+	// position is kept before it is forgotten, as a Go duration such as
+	// "168h" or "30m". A negative one, such as "-1s", keeps every empty
+	// group.
+	EmptyGroupTTL *time.Duration `yaml:"empty_group_ttl"`
 }
 
 // Listener is where clients reach the broker.
@@ -262,6 +275,9 @@ func (l *Loaded) Broker() (riverstream.Config, error) {
 	}
 	if f.Engine.MaxMessageBytes != nil {
 		cfg.Engine.MaxMessageBytes = *f.Engine.MaxMessageBytes
+	}
+	if f.Engine.Coordinator.EmptyGroupTTL != nil {
+		cfg.Engine.Coordinator.EmptyGroupTTL = *f.Engine.Coordinator.EmptyGroupTTL
 	}
 	cfg.Listeners = nil
 	for _, in := range f.Listeners {

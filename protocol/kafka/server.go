@@ -9,7 +9,6 @@ import (
 	"net"
 
 	"github.com/riverpondlabs/riverstream/auth"
-	"github.com/riverpondlabs/riverstream/engine"
 	"github.com/riverpondlabs/riverstream/protocol"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
@@ -18,7 +17,7 @@ import (
 // It is safe for concurrent use: every connection is served on its own.
 type Server struct {
 	cfg    Config
-	engine *engine.Engine
+	engine engineAPI
 	log    *slog.Logger
 	// limits bound a connection's frames.
 	limits protocol.FrameLimits
@@ -27,8 +26,10 @@ type Server struct {
 	apiKeys []kmsg.ApiVersionsResponseApiKey
 }
 
-// New returns a server answering requests with the engine.
-func New(cfg Config, e *engine.Engine) (*Server, error) {
+// New returns a server answering requests with the engine. e is what the
+// protocol needs of an engine, which *engine.Engine satisfies; a test may
+// hand it a stand-in.
+func New(cfg Config, e engineAPI) (*Server, error) {
 	if e == nil {
 		return nil, errors.New("kafka: New needs an engine")
 	}

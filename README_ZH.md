@@ -1,0 +1,155 @@
+# riverstream
+
+[English](README.md) · [简体中文](README_ZH.md)
+
+Riverstream 是一个以 SQLite 为存储、兼容 Kafka 协议的消息代理，为测试和本地数据湖
+sidecar 而设计：一个静态二进制、一个存储文件，直接复用应用已有的 Kafka 客户端。
+
+```sh
+go run ./cmd/riverstream serve                 # 监听 127.0.0.1:9092，数据存入 riverstream.db
+go run ./cmd/riverstream topic create orders   # 通过 Kafka 协议
+printf 'a=1\nb=2\n' | go run ./cmd/riverstream cat produce orders --key-separator =
+go run ./cmd/riverstream cat consume orders
+```
+
+任何 Kafka 客户端都可以直接连 `127.0.0.1:9092`：
+
+```sh
+kcat -b 127.0.0.1:9092 -C -t orders -o earliest
+```
+
+## 为什么是这个形态
+
+- **一个二进制、一个文件。** 不需要 JVM、集群或 ZooKeeper。`sqlite:PATH` 就是完整
+  部署；`memory://` 则是一个不保留任何数据的代理。
+- **线协议兼容，而不是模拟。** 以 Kafka 3.9 broker 的版本应答 Kafka 协议，支持真
+  实的消费者组再均衡、幂等生产者，以及基于 TLS 的 SASL。详见
+  [docs/compatibility.md](docs/compatibility.md)。
+- **首先是一个库。** 可以嵌入测试二进制，几行代码就能在内存后端上启动一个代理。
+- **小到可以通读。** 存储层、引擎层、协议层三层各自位于端口之后，依赖只向内指
+  向。设计理由见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
+## 运行
+
+```
+riverstream serve [-config FILE] [-storage URL] [-addr HOST:PORT]
+                   [-admin-addr HOST:PORT] [-cluster-id ID] [-log-level LEVEL]
+```
+
+每个命令行开关都有对应的环境变量（`-addr` 对应 `RIVERSTREAM_ADDR`，以此类推），
+所有配置也都可以写在 YAML 文件里。默认值、配置文件、环境变量、命令行按此顺序生效，
+后者覆盖前者。未指定文件时，会读取工作目录下的 `riverstream.yaml`。
+
+```yaml
+storage:
+  url: sqlite:/var/lib/riverstream/db
+cluster_id: my-cluster
+node_id: 1
+engine:
+  default_partitions: 3
+  auto_create_topics: true
+  max_message_bytes: 1048576
+  coordinator:
+    empty_group_ttl: 168h     # 一周后遗忘被弃用的消费者组
+listeners:
+  - name: clients
+    addr: 0.0.0.0:9092
+    advertised: broker:9092      # 位于代理之后时，告知客户端的地址
+    max_connections: 1000
+    tls:
+      cert: /etc/riverstream/tls.crt
+      key: /etc/riverstream/tls.key
+    auth:
+      mechanisms: [SCRAM-SHA-256, SCRAM-SHA-512]
+  - name: local                 # 明文，且对本机所有人开放
+    addr: 127.0.0.1:9093
+admin:
+  addr: 127.0.0.1:9100
+log:
+  level: info
+```
+
+存储可以是 `sqlite:PATH`（WAL 模式，单写入者，适用于单个代理进程），也可以是
+`memory://`（不保留任何数据）。存储会记住首次启动时的集群 id；若配置指定了不同
+的 id，则拒绝启动。
+
+### 安全
+
+- **TLS**：为监听器提供 `tls.cert` 和 `tls.key`（PEM）。握手在协议读取任何字节之
+  前完成；最低支持 TLS 1.2。
+- **SASL**：支持 PLAIN、SCRAM-SHA-256 和 SCRAM-SHA-512，由监听器的
+  `auth.mechanisms` 决定。凭据以盐值和 PBKDF2 派生密钥的形式存储在代理的存储中，
+  迭代次数不少于 4096；PLAIN 校验的也是加盐密钥，因此绝不保存明文密码。请仅在
+  TLS 之上使用 PLAIN。
+
+  ```sh
+  riverstream user add alice                      # 所有机制；会提示输入密码
+  riverstream user add bob -mechanism PLAIN -storage sqlite:/var/lib/riverstream/db
+  riverstream user list
+  riverstream user delete alice -mechanism SCRAM-SHA-512
+  ```
+
+  代理运行期间创建的用户即刻生效。Kafka 管理客户端也可以通过
+  `AlterUserScramCredentials` 和 `DescribeUserScramCredentials` 接口在线管理
+  SCRAM 凭据。
+
+**没有鉴权（authorization）。** 监听器放行的任何人都能做任何事，包括管理其他用户
+的凭据。请把需要认证的监听器绑定到应当访问它的网络上。
+
+### 运维端点
+
+设置 `admin.addr` 后，代理提供：
+
+| 路径       | 内容                                                        |
+|------------|-------------------------------------------------------------|
+| `/healthz` | 存储可应答时返回 `ok`，否则 503                              |
+| `/stats`   | JSON：版本、集群、监听器、流、消费者组、计数                   |
+| `/metrics` | Prometheus 格式：连接数、请求数、按 API 统计的字节数            |
+
+### Docker
+
+```sh
+docker build -t riverstream .
+docker run -p 9092:9092 -p 9100:9100 -v riverstream:/data riverstream
+```
+
+## 作为库嵌入
+
+这个代理首先是一个库。测试可以在进程内启动一个基于内存后端的代理，并把地址交给
+客户端：
+
+```go
+cfg := riverstream.DefaultConfig()
+cfg.Storage.URL = "memory://"
+cfg.Listeners = []riverstream.Listener{{Protocol: "kafka", Addr: "127.0.0.1:0"}}
+b, err := riverstream.New(cfg) // 绑定监听器
+if err != nil {
+	return err
+}
+defer b.Close()
+go b.Run(ctx)
+addr := b.KafkaAddr() // 把它交给 Kafka 客户端
+```
+
+`Broker.Engine()` 把引擎交给希望在进程内完成客户端工作的调用者；`Broker.Store()`
+交出存储后端。若调用者只需要后端特有的内容——它保存的用户、它存放数据的位置——
+应向引擎索取（`Engine.Principals()`、`Engine.StorageLocation()`），而不是直接深入
+后端。
+
+## 协议支持
+
+以 Kafka 3.9 broker 的方式应答 Kafka 协议，覆盖日常用法：produce 与 fetch、带再
+均衡的消费者组、offset、topic 及其配置、metadata，以及 SASL。刻意不支持的部分包
+括事务、下一代消费者组（KIP-848）、ACL、配额和 fetch session；
+[docs/compatibility.md](docs/compatibility.md) 列出了版本、差异以及已测试的客户端。
+
+## 开发
+
+```
+make test      # go test ./...
+make race      # 在竞态检测器下运行
+make lint      # golangci-lint
+make build     # bin/
+```
+
+代码布局及其背后的理由见 [ARCHITECTURE.md](ARCHITECTURE.md)。

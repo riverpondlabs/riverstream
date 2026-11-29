@@ -3,12 +3,12 @@ package storetest
 import (
 	"bytes"
 	"context"
-	"errors"
+	stderrors "errors"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -18,7 +18,7 @@ func testGroups(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("CreateReadUpdate", func(t *testing.T) {
 		s := open(t)
 		_, err := s.GetGroup(ctx, "workers")
-		wantCode(t, err, errs.UnknownGroup)
+		wantCode(t, err, errors.UnknownGroup)
 
 		created, err := s.PutGroup(ctx, store.GroupRecord{Name: "workers", ProtocolType: "consumer", State: "Empty", Detail: []byte(`{}`)}, 0)
 		wantNoError(t, err)
@@ -46,9 +46,9 @@ func testGroups(t *testing.T, open func(*testing.T) store.Store) {
 		// A write over a version that is no longer stored is refused,
 		// and says what is stored.
 		_, err = s.PutGroup(ctx, store.GroupRecord{Name: "workers", State: "Empty"}, 1)
-		wantCode(t, err, errs.Conflict)
+		wantCode(t, err, errors.Conflict)
 		var conflict *store.ConflictError
-		if !errors.As(err, &conflict) {
+		if !stderrors.As(err, &conflict) {
 			t.Fatalf("err = %T, want a *store.ConflictError", err)
 		}
 		if conflict.Current.Version != 2 || conflict.Current.State != "Stable" {
@@ -57,7 +57,7 @@ func testGroups(t *testing.T, open func(*testing.T) store.Store) {
 
 		// So is creating a group that exists.
 		_, err = s.PutGroup(ctx, store.GroupRecord{Name: "workers", State: "Empty"}, 0)
-		wantCode(t, err, errs.Conflict)
+		wantCode(t, err, errors.Conflict)
 
 		// The refusals changed nothing.
 		got, err = s.GetGroup(ctx, "workers")
@@ -74,8 +74,8 @@ func testGroups(t *testing.T, open func(*testing.T) store.Store) {
 		wantNoError(t, s.DeleteGroup(ctx, "workers"))
 
 		_, err = s.GetGroup(ctx, "workers")
-		wantCode(t, err, errs.UnknownGroup)
-		wantCode(t, s.DeleteGroup(ctx, "workers"), errs.UnknownGroup)
+		wantCode(t, err, errors.UnknownGroup)
+		wantCode(t, s.DeleteGroup(ctx, "workers"), errors.UnknownGroup)
 
 		// The name is free again.
 		created, err := s.PutGroup(ctx, store.GroupRecord{Name: "workers", State: "Empty"}, 0)

@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 )
 
 // GroupRecord is a consumer group as the engine persists it.
@@ -37,7 +37,7 @@ type GroupSummary struct {
 
 // GroupStore holds consumer groups.
 type GroupStore interface {
-	// GetGroup returns the group's record, or errs.UnknownGroup.
+	// GetGroup returns the group's record, or errors.UnknownGroup.
 	GetGroup(ctx context.Context, name string) (GroupRecord, error)
 	// PutGroup stores the record in place of the stored record whose
 	// version is expectedVersion, and returns the record with its new
@@ -46,7 +46,7 @@ type GroupStore interface {
 	// returns a *ConflictError that carries the record as it is stored.
 	PutGroup(ctx context.Context, record GroupRecord, expectedVersion int64) (GroupRecord, error)
 	// DeleteGroup removes the group with every position it committed. It
-	// fails with errs.UnknownGroup.
+	// fails with errors.UnknownGroup.
 	DeleteGroup(ctx context.Context, name string) error
 	// ListGroups returns every group.
 	ListGroups(ctx context.Context) ([]GroupSummary, error)
@@ -63,7 +63,7 @@ func (e *ConflictError) Error() string {
 	return fmt.Sprintf("group %q changed: its version is %d", e.Current.Name, e.Current.Version)
 }
 
-// Is makes the error match errs.Conflict.
+// Is makes the error match errors.Conflict.
 func (e *ConflictError) Is(target error) bool {
-	return target == errs.Conflict
+	return target == errors.Conflict
 }

@@ -1,9 +1,9 @@
 package kafka
 
 import (
-	"errors"
+	stderrors "errors"
 
-	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
@@ -43,7 +43,7 @@ func (s *Server) describeLogDirs(r *request, q *kmsg.DescribeLogDirsRequest) (*k
 	for _, t := range asks {
 		stream, err := s.engine.GetStream(r.ctx, t.Topic)
 		if err != nil {
-			if !errors.Is(err, errs.UnknownStream) {
+			if !stderrors.Is(err, errors.UnknownStream) {
 				return nil, err
 			}
 			continue
@@ -54,7 +54,7 @@ func (s *Server) describeLogDirs(r *request, q *kmsg.DescribeLogDirsRequest) (*k
 		}
 		for _, size := range s.engine.PartitionSizes(r.ctx, stream.Name, partitions) {
 			if size.Err != nil {
-				if errors.Is(size.Err, errs.UnknownPartition) {
+				if stderrors.Is(size.Err, errors.UnknownPartition) {
 					continue
 				}
 				return nil, size.Err
@@ -88,8 +88,8 @@ func (s *Server) describeLogDirs(r *request, q *kmsg.DescribeLogDirsRequest) (*k
 // with no room to tell of, as a volume that cannot be told of has.
 func (s *Server) location() store.Location {
 	where := store.Location{TotalBytes: -1, UsableBytes: -1}
-	if l, ok := store.AsLocationStore(s.engine.Store()); ok {
-		where = l.Location()
+	if told, ok := s.engine.StorageLocation(); ok {
+		where = told
 	}
 	return where
 }
