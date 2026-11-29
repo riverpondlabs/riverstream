@@ -238,7 +238,9 @@ func (c Config) kafkaFactory(deps ProtocolDeps) (protocol.Server, error) {
 		if deps.Listener.TLS == nil {
 			for _, mechanism := range authenticator.Mechanisms() {
 				if mechanism == auth.Plain {
-					deps.Logger.Warn("a plaintext listener offers PLAIN SASL", "listener", deps.Listener.Name)
+					if deps.Logger != nil {
+						deps.Logger.Warn("a plaintext listener offers PLAIN SASL", "listener", deps.Listener.Name)
+					}
 					break
 				}
 			}

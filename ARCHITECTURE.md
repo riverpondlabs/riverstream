@@ -2,7 +2,7 @@
 
 ## The shape of it
 
-Riverstream is a broker in three independent parts, each behind a port that
+Riverstream is a broker in four independent parts, each behind a port that
 swaps it out:
 
 ```
@@ -25,9 +25,9 @@ store/                ports: StreamStore, LogStore, ProducerStore, GroupStore…
 record/  errors/       the batch format every log is kept in; the error codes
 ```
 
-The core points inward: `domain` depends on nothing but `record`; `store`
-and `engine` depend on `domain`, not on an adapter; and neither knows of
-Kafka or SQL. `protocol/kafka` is the one package that knows what a topic is
+The core points inward: `domain` depends on nothing but `record` and
+`errors`; `store` and `engine` depend on `domain`, not on an adapter; and
+neither knows of Kafka or SQL. `protocol/kafka` is the one package that knows what a topic is
 (the engine calls it a stream) and what a Kafka error code is.
 
 The outer edge is deliberately not one direction. The root package is the
