@@ -86,6 +86,10 @@ func allCommands() []command {
 				return err
 			},
 		},
+		{name: "serve", short: "run a broker until it is stopped", run: serveRun},
+		{name: "topic", short: "administer a broker's topics", run: topicRun},
+		{name: "cat", short: "pipe records into a topic and out of one", run: catRun},
+		{name: "user", short: "administer the users a broker authenticates", run: userRun},
 	}
 }
 

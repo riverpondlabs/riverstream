@@ -1,7 +1,10 @@
-.PHONY: build test race vet lint fmt tidy clean
+.PHONY: build test race vet lint fmt tidy docker clean
 
 build:
 	go build -o bin/ ./cmd/...
+
+docker:
+	docker build -t riverstream .
 
 test:
 	go test ./...
