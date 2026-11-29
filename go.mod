@@ -1,6 +1,6 @@
 module github.com/riverpondlabs/riverstream
 
-go 1.26.0
+go 1.26.11
 
 require (
 	github.com/IBM/sarama v1.62.0 // for the compatibility tests alone

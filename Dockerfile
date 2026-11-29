@@ -4,7 +4,7 @@
 # on 9092 and for operations on 9100. See `riverstream help serve` for the
 # flags and the environment variables.
 
-FROM golang:1.26-alpine AS build
+FROM golang:1.26.11-alpine AS build
 ARG VERSION=0.1.0
 WORKDIR /src
 COPY go.mod go.sum ./

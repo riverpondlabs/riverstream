@@ -1,4 +1,4 @@
-.PHONY: build test race vet lint fmt tidy docker clean
+.PHONY: build test race vet lint fmt tidy fuzz vuln check docker clean
 
 build:
 	go build -o bin/ ./cmd/...
@@ -17,6 +17,14 @@ vet:
 
 lint:
 	golangci-lint run
+
+fuzz:
+	go test -run='^$' -fuzz=FuzzParse -fuzztime=30s ./record
+
+vuln:
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+check: build vet test
 
 fmt:
 	gofmt -l -w .
