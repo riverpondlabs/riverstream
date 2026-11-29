@@ -1,0 +1,227 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/riverpondlabs/riverstream/errs"
+	"github.com/riverpondlabs/riverstream/record"
+	"github.com/riverpondlabs/riverstream/store"
+)
+
+func TestCreateStream(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{DefaultPartitions: 3})
+
+	// Without a number of partitions, the engine's default.
+	stream := create(ctx, t, e, "orders", 0, map[string]string{"retention.ms": "60000"})
+	if stream.Partitions != 3 || stream.ID.IsZero() {
+		t.Errorf("CreateStream returned %+v, want 3 partitions and an ID", stream)
+	}
+	if _, end := watermarks(ctx, t, e, "orders", 2); end != 0 {
+		t.Errorf("partition 2 does not exist: %v", end)
+	}
+	config, err := e.StreamConfig(ctx, "orders")
+	if err != nil || config["retention.ms"] != "60000" || len(config) != 1 {
+		t.Errorf("StreamConfig = %v, %v; want retention.ms 60000 and nothing else", config, err)
+	}
+
+	// The same name twice.
+	if _, err := e.CreateStream(ctx, CreateStreamRequest{Name: "orders"}); !errors.Is(err, errs.StreamExists) {
+		t.Errorf("creating a stream that exists: err = %v, want StreamExists", err)
+	}
+
+	for name, c := range map[string]struct {
+		req  CreateStreamRequest
+		want errs.Code
+	}{
+		"an empty name":        {CreateStreamRequest{Name: ""}, errs.InvalidStreamName},
+		"an invalid name":      {CreateStreamRequest{Name: "orders/2024"}, errs.InvalidStreamName},
+		"negative partitions":  {CreateStreamRequest{Name: "clicks", Partitions: -2}, errs.InvalidPartitionCount},
+		"a bad retention":      {CreateStreamRequest{Name: "clicks", Config: map[string]string{"retention.ms": "soon"}}, errs.InvalidConfig},
+		"a bad policy":         {CreateStreamRequest{Name: "clicks", Config: map[string]string{"cleanup.policy": "purge"}}, errs.InvalidConfig},
+		"a bad timestamp type": {CreateStreamRequest{Name: "clicks", Config: map[string]string{"message.timestamp.type": "ReceiveTime"}}, errs.InvalidConfig},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := e.CreateStream(ctx, c.req); !errors.Is(err, c.want) {
+				t.Errorf("err = %v, want %v", err, c.want)
+			}
+		})
+	}
+	if _, err := e.GetStream(ctx, "clicks"); !errors.Is(err, errs.UnknownStream) {
+		t.Error("a stream that could not be created exists")
+	}
+}
+
+func TestStreamSettings(t *testing.T) {
+	e, _ := newEngine(t, Config{MaxMessageBytes: 1000})
+
+	// By default a stream deletes its records after a week, takes a
+	// thousand bytes, and keeps the producer's timestamps.
+	s, err := e.parseSettings(nil)
+	if err != nil || !s.delete || s.compact || s.retention != 7*24*time.Hour || s.retentionBytes != -1 || s.maxMessageBytes != 1000 || s.timestampType != record.CreateTime {
+		t.Errorf("the default settings are %+v, %v", s, err)
+	}
+
+	s, err = e.parseSettings(map[string]string{
+		"cleanup.policy":         "compact,delete",
+		"retention.ms":           "-1",
+		"retention.bytes":        "1024",
+		"max.message.bytes":      "2048",
+		"message.timestamp.type": "LogAppendTime",
+		"some.other":             "entry",
+	})
+	if err != nil || !s.delete || !s.compact || s.retention >= 0 || s.retentionBytes != 1024 || s.maxMessageBytes != 2048 || s.timestampType != record.LogAppendTime {
+		t.Errorf("the settings are %+v, %v", s, err)
+	}
+
+	// An entry that is set to nothing is still read: an empty policy
+	// removes both, and the stream keeps nothing.
+	s, err = e.parseSettings(map[string]string{"cleanup.policy": ""})
+	if err != nil || s.delete || s.compact {
+		t.Errorf("a stream with an empty policy is %+v, %v", s, err)
+	}
+}
+
+func TestListAndDeleteStreams(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+
+	create(ctx, t, e, "orders", 1, nil)
+	create(ctx, t, e, "clicks", 1, nil)
+	if _, err := e.GetStreamByID(ctx, store.StreamID{}); !errors.Is(err, errs.UnknownStream) {
+		t.Errorf("a stream with no ID: err = %v, want UnknownStream", err)
+	}
+	orders, _ := e.GetStream(ctx, "orders")
+	byID, err := e.GetStreamByID(ctx, orders.ID)
+	if err != nil || byID.Name != "orders" {
+		t.Errorf("GetStreamByID = %+v, %v", byID, err)
+	}
+
+	all, err := e.ListStreams(ctx, nil)
+	if err != nil || len(all) != 2 {
+		t.Errorf("ListStreams = %+v, %v", all, err)
+	}
+	some, err := e.ListStreams(ctx, []string{"clicks", "missing", "orders"})
+	if err != nil || len(some) != 2 || some[0].Name != "clicks" || some[1].Name != "orders" {
+		t.Errorf("ListStreams of some = %+v, %v; want clicks then orders", some, err)
+	}
+
+	if err := e.DeleteStream(ctx, "orders"); err != nil {
+		t.Fatalf("DeleteStream: %v", err)
+	}
+	if _, err := e.GetStream(ctx, "orders"); !errors.Is(err, errs.UnknownStream) {
+		t.Error("the deleted stream is still there")
+	}
+	if err := e.DeleteStream(ctx, "orders"); !errors.Is(err, errs.UnknownStream) {
+		t.Errorf("deleting a stream that is not there: err = %v, want UnknownStream", err)
+	}
+}
+
+func TestEnsureStreams(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("OnDemand", func(t *testing.T) {
+		e, _ := newEngine(t, Config{AutoCreateStreams: true, DefaultPartitions: 2})
+		create(ctx, t, e, "orders", 1, nil)
+
+		streams, err := e.EnsureStreams(ctx, []string{"orders", "clicks", "__consumer_offsets", "not a name", "clicks"})
+		if err != nil {
+			t.Fatalf("EnsureStreams: %v", err)
+		}
+		if len(streams) != 2 || streams[0].Name != "orders" || streams[1].Name != "clicks" || streams[1].Partitions != 2 {
+			t.Errorf("EnsureStreams = %+v, want orders and clicks with the default partitions", streams)
+		}
+		// The stream that was made on demand stays.
+		clicks, err := e.GetStream(ctx, "clicks")
+		if err != nil || clicks.Partitions != 2 {
+			t.Errorf("clicks was not kept: %+v, %v", clicks, err)
+		}
+		if _, err := e.GetStream(ctx, "__consumer_offsets"); !errors.Is(err, errs.UnknownStream) {
+			t.Error("a stream the system owns was made on demand")
+		}
+	})
+
+	t.Run("Off", func(t *testing.T) {
+		e, _ := newEngine(t, Config{AutoCreateStreams: false})
+		streams, err := e.EnsureStreams(ctx, []string{"clicks"})
+		if err != nil || len(streams) != 0 {
+			t.Errorf("EnsureStreams = %+v, %v, want nothing", streams, err)
+		}
+		if _, err := e.GetStream(ctx, "clicks"); !errors.Is(err, errs.UnknownStream) {
+			t.Error("a stream was made although the engine is not set to make them")
+		}
+	})
+}
+
+func TestAlterStreamConfig(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{MaxMessageBytes: 1 << 20})
+	create(ctx, t, e, "orders", 1, map[string]string{"retention.ms": "60000"})
+
+	// The stream takes a batch of a few hundred bytes.
+	produce(ctx, t, e, "orders", 0, one("k", "v"))
+
+	config, err := e.AlterStreamConfig(ctx, "orders", []store.ConfigOp{
+		{Name: "max.message.bytes", Op: store.ConfigSet, Value: "10"},
+		{Name: "retention.ms", Op: store.ConfigDelete},
+	})
+	if err != nil || !mapsEqual(config, map[string]string{"max.message.bytes": "10"}) {
+		t.Fatalf("AlterStreamConfig = %v, %v", config, err)
+	}
+	// And takes it no more: the settings in use follow the change.
+	results := e.Produce(ctx, ProduceRequest{Streams: []ProduceStream{{Name: "orders", Partitions: []ProducePartition{{Batches: []*record.Batch{one("k", "v")}}}}}})
+	if err := results[0].Partitions[0].Err; !errors.Is(err, errs.RecordTooLarge) {
+		t.Errorf("a batch over the new limit: err = %v, want RecordTooLarge", err)
+	}
+
+	// A change the engine cannot read is refused, and changes nothing.
+	_, err = e.AlterStreamConfig(ctx, "orders", []store.ConfigOp{{Name: "retention.ms", Op: store.ConfigSet, Value: "forever"}})
+	if !errors.Is(err, errs.InvalidConfig) {
+		t.Errorf("AlterStreamConfig with a bad value: err = %v, want InvalidConfig", err)
+	}
+	config, err = e.StreamConfig(ctx, "orders")
+	if err != nil || !mapsEqual(config, map[string]string{"max.message.bytes": "10"}) {
+		t.Errorf("the refused change was stored: %v, %v", config, err)
+	}
+
+	if _, err := e.AlterStreamConfig(ctx, "missing", nil); !errors.Is(err, errs.UnknownStream) {
+		t.Errorf("AlterStreamConfig of a stream that is not there: err = %v, want UnknownStream", err)
+	}
+}
+
+// The engine reads a stream's settings once. A stream deleted through the
+// store, behind the engine's back, is noticed by the next append to it, which
+// fails, and from then on the engine reads the settings afresh.
+func TestAStreamDeletedBehindTheEnginesBack(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+	create(ctx, t, e, "orders", 1, nil)
+	produce(ctx, t, e, "orders", 0, one("k", "v")) // reads the settings
+	if err := e.Store().DeleteStream(ctx, "orders"); err != nil {
+		t.Fatalf("delete behind the engine's back: %v", err)
+	}
+
+	result := e.Produce(ctx, ProduceRequest{Streams: []ProduceStream{{Name: "orders", Partitions: []ProducePartition{{Batches: []*record.Batch{one("k", "v")}}}}}})[0].Partitions[0]
+	if !errors.Is(result.Err, errs.UnknownStream) {
+		t.Fatalf("an append to the deleted stream: err = %v, want UnknownStream", result.Err)
+	}
+	if _, err := e.settingsOf(ctx, "orders"); !errors.Is(err, errs.UnknownStream) {
+		t.Errorf("the engine still has the settings of a deleted stream: %v", err)
+	}
+}
+
+// mapsEqual reports whether two configurations have the same entries.
+func mapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}

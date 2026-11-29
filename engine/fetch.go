@@ -1,0 +1,188 @@
+package engine
+
+import (
+	"context"
+	"reflect"
+	"time"
+
+	"github.com/riverpondlabs/riverstream/record"
+	"github.com/riverpondlabs/riverstream/store"
+)
+
+// FetchPartition is what to read from a partition.
+type FetchPartition struct {
+	// Partition is the partition's number.
+	Partition int32
+	// Offset is the offset to read from. The read starts with the batch
+	// that holds the offset, which comes back whole, so that a reader
+	// drops the records below the offset itself. The offset must be in
+	// the partition's log, its end included: at the end, the read waits
+	// for records to arrive.
+	Offset int64
+	// MaxBytes bounds the encoded size of what the partition returns.
+	// The first batch comes back however large it is, so that a reader
+	// always makes progress.
+	MaxBytes int32
+}
+
+// FetchStream is what to read from the partitions of a stream.
+type FetchStream struct {
+	// Name is the stream's name.
+	Name string
+	// Partitions are the partitions to read from.
+	Partitions []FetchPartition
+}
+
+// FetchRequest is what to read.
+type FetchRequest struct {
+	// MaxWait is how long the read may wait for records to arrive before
+	// it returns what there is. The engine caps it at its MaxFetchWait.
+	MaxWait time.Duration
+	// MinBytes is how much the read waits for. Once the partitions have
+	// this much between them, the read returns; before that it waits, up
+	// to MaxWait. Zero waits for the first record.
+	MinBytes int32
+	// MaxBytes bounds what the whole read returns, the engine's own bound
+	// at most. The first batch comes back however much it holds, so that a
+	// reader always makes progress; every batch after it, of its partition
+	// or of another, only while it fits in what is left. Zero leaves the
+	// bound to the engine.
+	MaxBytes int32
+	// Streams are the streams to read from.
+	Streams []FetchStream
+}
+
+// FetchedPartition is what was read from a partition.
+type FetchedPartition struct {
+	// Partition is the partition's number.
+	Partition int32
+	// Err is why the partition could not be read, such as that the offset
+	// is outside its log.
+	Err error
+	// Batches are the records read, in offset order, or empty.
+	Batches []*record.Batch
+	// LogStartOffset is the partition's lowest offset still in its log,
+	// and LogEndOffset the offset the partition's next record will take,
+	// which is how far the reader can be before it has everything. A
+	// partition that could not be read has them too when it exists, and
+	// -1 when the engine cannot say: when it is not there.
+	LogStartOffset int64
+	LogEndOffset   int64
+	// LastStableOffset is the offset before which no record is in doubt,
+	// which a reader that wants only committed records reads up to.
+	// Streams have no records in doubt, so it is the log end offset.
+	LastStableOffset int64
+}
+
+// FetchedStream is what was read from a stream.
+type FetchedStream struct {
+	// Name is the stream's name.
+	Name string
+	// Partitions are what was read, in the order the partitions were
+	// asked for.
+	Partitions []FetchedPartition
+}
+
+// Fetch reads every partition asked for and returns what there is, waiting
+// for records to arrive when there are not enough of them yet.
+//
+// The read returns as soon as the partitions hold MinBytes between them, or
+// a partition cannot be read, or MaxWait has passed. A read that asks for no
+// wait is one look. When the context ends, the read returns what it has.
+func (e *Engine) Fetch(ctx context.Context, req FetchRequest) []FetchedStream {
+	out := make([]FetchedStream, len(req.Streams))
+	var refs []store.PartitionRef
+	for i, s := range req.Streams {
+		out[i] = FetchedStream{Name: s.Name, Partitions: make([]FetchedPartition, len(s.Partitions))}
+		for j, p := range s.Partitions {
+			out[i].Partitions[j] = FetchedPartition{Partition: p.Partition}
+			refs = append(refs, store.PartitionRef{Stream: s.Name, Partition: p.Partition})
+		}
+	}
+	// No bound of its own, or a negative one, leaves the read to the
+	// engine's.
+	budget := req.MaxBytes
+	if budget <= 0 {
+		budget = int32(e.cfg.MaxFetchBytes)
+	}
+	budget = min(budget, int32(e.cfg.MaxFetchBytes))
+	deadline := time.Now().Add(min(max(req.MaxWait, 0), e.cfg.MaxFetchWait))
+	for {
+		// Subscribing comes before reading, so that records appended
+		// between the read and the wait are still seen by the wait.
+		waits := make([]<-chan struct{}, len(refs))
+		for i, ref := range refs {
+			waits[i] = e.notify.wait(ref)
+		}
+		if e.fetchRound(ctx, req, out, budget) || !time.Now().Before(deadline) {
+			return out
+		}
+		if waitFor(ctx, waits, deadline); ctx.Err() != nil {
+			return out
+		}
+	}
+}
+
+// fetchRound reads every partition into out. It reports whether the read is
+// done: a partition could not be read, or the partitions hold as much as the
+// read waits for.
+func (e *Engine) fetchRound(ctx context.Context, req FetchRequest, out []FetchedStream, budget int32) bool {
+	var total int
+	// The first batch comes back however much it holds, so that a reader
+	// always makes progress. Every batch after it, of its partition or of
+	// another, comes back only while it fits in what is left of the budget.
+	served := false
+	failed := false
+	for i, s := range req.Streams {
+		for j, p := range s.Partitions {
+			fp := &out[i].Partitions[j]
+			ref := store.PartitionRef{Stream: s.Name, Partition: p.Partition}
+			data, err := e.store.Read(ctx, ref, p.Offset, store.ReadLimit{MaxBytes: int(max(p.MaxBytes, 0)), MinOneBatch: true})
+			if err != nil {
+				// A partition that cannot be read at the offset asked
+				// for still has watermarks to give when it is there:
+				// they tell a reader whose offset was out of range
+				// where the log is. One that is not there has none.
+				*fp = FetchedPartition{Partition: p.Partition, Err: err, LogStartOffset: -1, LogEndOffset: -1, LastStableOffset: -1}
+				if w, werr := e.store.Watermarks(ctx, ref); werr == nil {
+					fp.LogStartOffset, fp.LogEndOffset, fp.LastStableOffset = w.LogStartOffset, w.LogEndOffset, w.LogEndOffset
+				}
+				failed = true
+				continue
+			}
+			fp.LogStartOffset, fp.LogEndOffset, fp.LastStableOffset = data.LogStartOffset, data.LogEndOffset, data.LogEndOffset
+			// What a round before read is not read again.
+			fp.Batches = fp.Batches[:0]
+			for _, b := range data.Batches {
+				if served && total+b.Size() > int(budget) {
+					// The rest of what was read waits for a read with
+					// more room.
+					break
+				}
+				fp.Batches = append(fp.Batches, b)
+				total += b.Size()
+				served = true
+			}
+		}
+	}
+	// A read with nothing yet waits for records, whatever little it asks
+	// for: the round is done only once there is something, and as much of
+	// it as the read wants.
+	return failed || total > 0 && total >= int(max(req.MinBytes, 0))
+}
+
+// waitFor blocks until one of the channels closes, the deadline passes, or
+// the context ends.
+func waitFor(ctx context.Context, waits []<-chan struct{}, deadline time.Time) {
+	cases := make([]reflect.SelectCase, 0, len(waits)+2)
+	for _, ch := range waits {
+		cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ch)})
+	}
+	if done := ctx.Done(); done != nil {
+		cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(done)})
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(timer.C)})
+	reflect.Select(cases)
+}
