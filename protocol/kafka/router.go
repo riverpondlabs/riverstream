@@ -147,6 +147,11 @@ func (s *Server) buildRoutes() {
 	s.add(kmsg.ListGroups, 0, 4, func() kmsg.Request { return &kmsg.ListGroupsRequest{} }, handle(s.listGroups))
 	s.add(kmsg.DeleteGroups, 0, 2, func() kmsg.Request { return &kmsg.DeleteGroupsRequest{} }, handle(s.deleteGroups))
 
+	// Users' SCRAM credentials (KIP-554), which a Kafka admin client
+	// administers as it would a Kafka cluster's.
+	s.addLatest(kmsg.DescribeUserSCRAMCredentials, 0, func() kmsg.Request { return &kmsg.DescribeUserSCRAMCredentialsRequest{} }, handle(s.describeUserSCRAMCredentials))
+	s.addLatest(kmsg.AlterUserSCRAMCredentials, 0, func() kmsg.Request { return &kmsg.AlterUserSCRAMCredentialsRequest{} }, handle(s.alterUserSCRAMCredentials))
+
 	// Answered with what it always is.
 	s.addLatest(kmsg.ListPartitionReassignments, 0, func() kmsg.Request { return &kmsg.ListPartitionReassignmentsRequest{} }, handle(s.listPartitionReassignments))
 	s.addLatest(kmsg.DescribeACLs, 0, func() kmsg.Request { return &kmsg.DescribeACLsRequest{} }, handle(s.describeACLs))

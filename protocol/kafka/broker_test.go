@@ -2,6 +2,7 @@ package kafka_test
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"log/slog"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"github.com/riverpondlabs/riverstream/protocol"
 	"github.com/riverpondlabs/riverstream/protocol/kafka"
 	"github.com/riverpondlabs/riverstream/record"
+	"github.com/riverpondlabs/riverstream/store"
 	"github.com/riverpondlabs/riverstream/store/mem"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
@@ -23,29 +25,47 @@ import (
 type testBroker struct {
 	addr   string
 	engine *engine.Engine
+	// store is the backend the broker keeps everything in.
+	store store.Store
+}
+
+// quiet is the logger the test brokers say nothing to.
+func quiet() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
 // startBroker starts a broker, with the authenticator and the engine
 // settings a test wants. It is stopped with the test.
 func startBroker(t *testing.T, with auth.Authenticator, configure func(*engine.Config)) *testBroker {
 	t.Helper()
-	// Nothing a test makes the broker say is worth reading.
-	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	cfg := engine.Config{Logger: quiet}
+	return startServer(t, kafka.Config{ClusterID: "test-cluster", Auth: with, Logger: quiet()}, mem.New(), nil, configure)
+}
+
+// startServer starts a broker speaking the server config, over an engine on
+// the backend, behind TLS where there is one, with the engine settings a
+// test wants. It is stopped with the test.
+func startServer(t *testing.T, cfg kafka.Config, backend store.Store, tlsCfg *tls.Config, configure func(*engine.Config)) *testBroker {
+	t.Helper()
+	engineCfg := engine.Config{Logger: quiet()}
 	if configure != nil {
-		configure(&cfg)
+		configure(&engineCfg)
 	}
-	e, err := engine.New(cfg, mem.New())
+	e, err := engine.New(engineCfg, backend)
 	if err != nil {
 		t.Fatalf("engine.New: %v", err)
 	}
-	s, err := kafka.New(kafka.Config{ClusterID: "test-cluster", Auth: with, Logger: quiet}, e)
+	s, err := kafka.New(cfg, e)
 	if err != nil {
 		t.Fatalf("kafka.New: %v", err)
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
+	}
+	if tlsCfg != nil {
+		// The handshake is made as the connection is read, before the
+		// protocol's first byte of it is.
+		l = tls.NewListener(l, tlsCfg)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -57,7 +77,7 @@ func startBroker(t *testing.T, with auth.Authenticator, configure func(*engine.C
 		cancel()
 		<-done
 	})
-	return &testBroker{addr: l.Addr().String(), engine: e}
+	return &testBroker{addr: l.Addr().String(), engine: e, store: backend}
 }
 
 // dial connects a client to the broker, closed with the test.

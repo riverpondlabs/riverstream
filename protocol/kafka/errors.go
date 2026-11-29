@@ -54,6 +54,8 @@ const (
 	errInvalidRecord            errorCode = 87
 	errUnstableOffsetCommit     errorCode = 88
 	errUnknownTopicID           errorCode = 100
+	errResourceNotFound         errorCode = 91
+	errDuplicateResource        errorCode = 92
 )
 
 // codeNames are the error codes' names, which are what Kafka calls them.
@@ -99,6 +101,8 @@ var codeNames = map[errorCode]string{
 	errInvalidRecord:            "INVALID_RECORD",
 	errUnstableOffsetCommit:     "UNSTABLE_OFFSET_COMMIT",
 	errUnknownTopicID:           "UNKNOWN_TOPIC_ID",
+	errResourceNotFound:         "RESOURCE_NOT_FOUND",
+	errDuplicateResource:        "DUPLICATE_RESOURCE",
 }
 
 // String returns the code's name, as Kafka calls it.

@@ -50,8 +50,25 @@ type Config struct {
 	// Auth authenticates the connections. With none, anyone may use the
 	// broker.
 	Auth auth.Authenticator
+	// Observer is told of the connections the server takes and of the
+	// requests it answers. With none, nothing is told.
+	Observer Observer
 	// Logger is where the protocol logs. The default is slog.Default.
 	Logger *slog.Logger
+}
+
+// Observer is told of what the server does, for a broker that keeps count.
+// Every method is called from a connection's own goroutine, and must not
+// hold it up: what is done with what is told is the observer's own affair.
+type Observer interface {
+	// ConnectionOpened says a connection was taken, and ConnectionClosed
+	// that it is let go.
+	ConnectionOpened()
+	ConnectionClosed()
+	// Request says a request was answered, by the API's name, with the
+	// bytes of the request and of its answer. A producer that asks for no
+	// answer is told of with none.
+	Request(api string, requestBytes, responseBytes int)
 }
 
 // withDefaults returns the config with every zero field set to its default.

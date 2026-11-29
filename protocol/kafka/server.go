@@ -84,6 +84,8 @@ type connection struct {
 func (s *Server) Handle(ctx context.Context, netConn net.Conn) {
 	c := &connection{server: s, conn: netConn, session: &protocol.Session{}}
 	defer func() { _ = netConn.Close() }()
+	s.connectionOpened()
+	defer s.connectionClosed()
 	work := context.WithoutCancel(ctx)
 	buf := make([]byte, 0, protocol.Chunk)
 	for {
@@ -143,7 +145,9 @@ func (c *connection) serve(ctx context.Context, frame []byte) (bool, error) {
 		if rt.key == kmsg.ApiVersions {
 			// A client asking for a version the broker does not speak
 			// is told so, in the one version every such client reads.
-			return true, c.write(h, c.server.unsupportedVersions())
+			written, bad := c.write(h, c.server.unsupportedVersions())
+			c.server.requested(kmsg.ApiVersions, len(frame), written)
+			return bad == nil, bad
 		}
 		return false, fmt.Errorf("%w: %s version %d, where the broker answers %d to %d", errUnsupported, kmsg.NameForKey(key), version, rt.min, rt.max)
 	}
@@ -161,13 +165,35 @@ func (c *connection) serve(ctx context.Context, frame []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	var written int
 	if !r.suppress {
-		if err := c.write(h, resp); err != nil {
+		if written, err = c.write(h, resp); err != nil {
 			return false, err
 		}
 	}
+	c.server.requested(rt.key, len(frame), written)
 	// A request may say to close the connection once it is answered.
 	return !r.close, nil
+}
+
+// connectionOpened, connectionClosed and requested tell the observer, if
+// there is one, what went on.
+func (s *Server) connectionOpened() {
+	if ob := s.cfg.Observer; ob != nil {
+		ob.ConnectionOpened()
+	}
+}
+
+func (s *Server) connectionClosed() {
+	if ob := s.cfg.Observer; ob != nil {
+		ob.ConnectionClosed()
+	}
+}
+
+func (s *Server) requested(key kmsg.Key, requestBytes, responseBytes int) {
+	if ob := s.cfg.Observer; ob != nil {
+		ob.Request(kmsg.NameForKey(int16(key)), requestBytes, responseBytes)
+	}
 }
 
 // unsupportedVersions is the answer to an ApiVersions request in a version
@@ -188,15 +214,19 @@ func (s *Server) unsupportedVersions() kmsg.Response {
 	return &kmsg.ApiVersionsResponse{Version: 3, ErrorCode: int16(errUnsupportedVersion), ApiKeys: mine}
 }
 
-// write sends a response: its header, and its body at the request's version.
-func (c *connection) write(h requestHeader, resp kmsg.Response) error {
+// write sends a response, its header and its body at the request's version,
+// and returns how many bytes went out.
+func (c *connection) write(h requestHeader, resp kmsg.Response) (int, error) {
 	body := resp.AppendTo(nil)
 	if body == nil {
-		return fmt.Errorf("%w: a response did not encode", errMalformed)
+		return 0, fmt.Errorf("%w: a response did not encode", errMalformed)
 	}
 	frame := appendResponseHeader(make([]byte, 0, 5+len(body)), h.correlationID, resp.IsFlexible())
 	frame = append(frame, body...)
-	return protocol.WriteFrame(c.conn, frame, c.server.limits)
+	if err := protocol.WriteFrame(c.conn, frame, c.server.limits); err != nil {
+		return 0, err
+	}
+	return len(frame), nil
 }
 
 // authenticated says whether anyone has authenticated on the connection.

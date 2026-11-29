@@ -9,6 +9,7 @@ package kafkaclient
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -46,11 +47,34 @@ const (
 	clientID      = "riverstream"
 )
 
-// Dial connects to a broker.
+// Dial connects to a broker over a plain connection.
 func Dial(ctx context.Context, addr string) (*Client, error) {
+	return DialTLS(ctx, addr, nil)
+}
+
+// DialTLS connects to a broker, over TLS with the configuration when there
+// is one. The handshake is made before the client is returned, so that a
+// broker whose certificate is not trusted is refused here rather than at
+// the first request.
+func DialTLS(ctx context.Context, addr string, cfg *tls.Config) (*Client, error) {
 	conn, err := new(net.Dialer).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
+	}
+	if cfg != nil {
+		// A client that names no server has the broker's host checked.
+		if cfg.ServerName == "" {
+			cfg = cfg.Clone()
+			if host, _, err := net.SplitHostPort(addr); err == nil {
+				cfg.ServerName = host
+			}
+		}
+		tlsConn := tls.Client(conn, cfg)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		conn = tlsConn
 	}
 	return &Client{conn: conn}, nil
 }
