@@ -245,12 +245,41 @@ func TestSaramaAdmin(t *testing.T) {
 					t.Fatalf("SendMessage: %v", err)
 				}
 			}
+			// How much each partition holds, as the broker's one directory
+			// tells of it: the partition written to holds its records, and
+			// the other nothing.
+			sizesOf := func() map[int32]int64 {
+				t.Helper()
+				dirs, err := admin.DescribeLogDirs([]int32{1})
+				if err != nil || len(dirs[1]) != 1 {
+					t.Fatalf("DescribeLogDirs: %+v, %v", dirs, err)
+				}
+				dir := dirs[1][0]
+				if dir.ErrorCode != sarama.ErrNoError || len(dir.Topics) != 1 || dir.Topics[0].Topic != topic || len(dir.Topics[0].Partitions) != 2 {
+					t.Fatalf("DescribeLogDirs: %+v", dir)
+				}
+				out := map[int32]int64{}
+				for _, p := range dir.Topics[0].Partitions {
+					if p.OffsetLag != 0 || p.IsTemporary {
+						t.Errorf("partition %d lags by %d, temporary %t", p.PartitionID, p.OffsetLag, p.IsTemporary)
+					}
+					out[p.PartitionID] = p.Size
+				}
+				return out
+			}
+			before := sizesOf()
+			if before[0] != 0 || before[1] <= 0 {
+				t.Errorf("the partitions hold %v bytes, want nothing and something", before)
+			}
 			positions, err := admin.ListOffsets(map[string]map[int32]int64{topic: {1: sarama.OffsetNewest, 0: sarama.OffsetOldest}}, nil)
 			if err != nil || positions[topic][1].Err != sarama.ErrNoError || positions[topic][0].Err != sarama.ErrNoError || positions[topic][1].Offset != 5 || positions[topic][0].Offset != 0 {
 				t.Errorf("the positions are %+v and %+v, %v; want 5 and 0", positions[topic][1], positions[topic][0], err)
 			}
 			if err := admin.DeleteRecords(topic, map[int32]int64{1: 2}); err != nil {
 				t.Errorf("DeleteRecords: %v", err)
+			}
+			if after := sizesOf()[1]; after <= 0 || after >= before[1] {
+				t.Errorf("after the trimming the partition holds %d bytes, want less than the %d it held", after, before[1])
 			}
 			consumer, err := sarama.NewConsumer([]string{b.addr}, cfg)
 			if err != nil {

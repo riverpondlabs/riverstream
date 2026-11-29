@@ -48,6 +48,7 @@ func TestApiVersions(t *testing.T) {
 			{kmsg.ApiVersions, 0, 4},
 			{kmsg.SASLHandshake, 0, 1},
 			{kmsg.Metadata, 0, 12},
+			{kmsg.DescribeLogDirs, 0, 4},
 			{kmsg.Produce, 3, 12},
 			{kmsg.Fetch, 4, 12},
 			{kmsg.ListOffsets, 0, 6},

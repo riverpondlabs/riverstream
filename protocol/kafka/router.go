@@ -121,6 +121,8 @@ func (s *Server) buildRoutes() {
 	s.add(kmsg.Metadata, 0, 12, func() kmsg.Request { return &kmsg.MetadataRequest{} }, handle(s.metadata))
 	s.addLatest(kmsg.DescribeCluster, 0, func() kmsg.Request { return &kmsg.DescribeClusterRequest{} }, handle(s.describeCluster))
 	s.addLatest(kmsg.DescribeTopicPartitions, 0, func() kmsg.Request { return &kmsg.DescribeTopicPartitionsRequest{} }, handle(s.describeTopicPartitions))
+	// As Kafka 3.9 answers it: version 5's cordoned flag is 4.0's.
+	s.add(kmsg.DescribeLogDirs, 0, 4, func() kmsg.Request { return &kmsg.DescribeLogDirsRequest{} }, handle(s.describeLogDirs))
 
 	// Records.
 	s.add(kmsg.Produce, 3, 12, func() kmsg.Request { return &kmsg.ProduceRequest{} }, handle(s.produce))
