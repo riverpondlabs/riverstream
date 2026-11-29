@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -330,6 +331,20 @@ func TestOpenCreatesTheDirectory(t *testing.T) {
 	}
 	if err := s.Close(); err != nil {
 		t.Errorf("Close: %v", err)
+	}
+}
+
+// A URL with a relative path, which is how the package documents a database
+// under the working directory, keeps the database there.
+func TestOpenARelativeURL(t *testing.T) {
+	t.Chdir(t.TempDir())
+	s, err := openURL(context.Background(), mustParse(t, "sqlite:data/stream.db"))
+	if err != nil {
+		t.Fatalf("Open sqlite:data/stream.db: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, err := os.Stat(filepath.Join("data", "stream.db")); err != nil {
+		t.Errorf("the database is not under the working directory: %v", err)
 	}
 }
 

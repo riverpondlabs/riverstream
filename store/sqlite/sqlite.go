@@ -173,9 +173,16 @@ type Backend struct {
 	closed atomic.Bool
 }
 
-// open opens the database at path and brings its schema up to date.
+// open opens the database at path and brings its schema up to date. A
+// relative path is under the working directory as it is now, and the
+// database is named by its absolute path from here on: SQLite takes a file
+// URI with no authority behind its slash.
 func open(ctx context.Context, path string, opt options) (*Backend, error) {
-	if path != memory {
+	isMemory := path == memory
+	if !isMemory {
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return nil, errs.Wrapf(err, errs.Unavailable, "create the directory of %s", path)
 		}
@@ -185,8 +192,8 @@ func open(ctx context.Context, path string, opt options) (*Backend, error) {
 	if err != nil {
 		return nil, errs.Wrapf(err, errs.Unavailable, "open %s", path)
 	}
-	b := &Backend{writes: writes, reads: writes, memory: path == memory}
-	if !b.memory {
+	b := &Backend{writes: writes, reads: writes, memory: isMemory}
+	if !isMemory {
 		// Readers get connections of their own, so that they never
 		// queue behind a write, and a write never behind them.
 		if b.reads, err = openPool(dsn, opt.maxOpenConns); err != nil {
