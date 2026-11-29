@@ -1,0 +1,351 @@
+package riverstream
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/riverpondlabs/riverstream/auth"
+	"github.com/riverpondlabs/riverstream/engine"
+	"github.com/riverpondlabs/riverstream/internal/metrics"
+	"github.com/riverpondlabs/riverstream/protocol"
+	"github.com/riverpondlabs/riverstream/protocol/kafka"
+	"github.com/riverpondlabs/riverstream/store"
+)
+
+// Broker is a broker that New made: a storage backend, the engine over it,
+// and a listener bound for every protocol it speaks. Run serves it.
+//
+// The listeners are bound when the broker is made, so that a client may be
+// told where to reach the broker before it is served. Run serves until the
+// context it was given ends or Close is called, letting the connections
+// drain; Close then releases the storage, and is what a broker is finished
+// with.
+type Broker struct {
+	cfg       Config
+	store     store.Store
+	engine    *engine.Engine
+	metrics   *metrics.Registry
+	clusterID string
+	logger    *slog.Logger
+
+	// listeners are the listeners bound, each with the server serving it.
+	listeners []*boundListener
+	// admin is the operations endpoint's listener, and http its server,
+	// when there is an endpoint.
+	admin net.Listener
+	http  *http.Server
+
+	// serveCtx is what the servers serve under. It ends when the broker
+	// stops, by the context Run was given or by Close.
+	serveCtx context.Context
+	stop     context.CancelFunc
+	// mu guards the launching of the servers, so that a stop never finds
+	// them half launched.
+	mu       sync.Mutex
+	launched bool
+	serving  sync.WaitGroup
+	// ran says Run has served the broker, which it does once.
+	ran atomic.Bool
+
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// boundListener is a listener the broker has bound, with the server that
+// serves it.
+type boundListener struct {
+	cfg    Listener
+	net    net.Listener
+	server protocol.Server
+	// addr is where a client on this machine reaches the listener.
+	addr string
+}
+
+// New makes a broker over the storage, and binds its listeners. It fails
+// for a config it cannot serve, for a storage it cannot open, and for an
+// address it cannot bind, leaving nothing half-made.
+func New(cfg Config) (*Broker, error) {
+	cfg = cfg.withDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	backend, err := cfg.openStorage()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &Broker{
+		cfg:      cfg,
+		store:    backend,
+		metrics:  metrics.New(),
+		logger:   cfg.Logger,
+		serveCtx: ctx,
+		stop:     cancel,
+	}
+	// Whatever is made from here on is released if the rest cannot be.
+	failed := true
+	defer func() {
+		if failed {
+			b.releaseListeners()
+			cancel()
+			_ = backend.Close()
+		}
+	}()
+	clusterID, err := clusterIDOf(ctx, backend, cfg.ClusterID)
+	if err != nil {
+		return nil, err
+	}
+	b.clusterID = clusterID
+	e, err := engine.New(cfg.Engine, backend)
+	if err != nil {
+		return nil, err
+	}
+	b.engine = e
+
+	// Everything that could not be served is refused before anything is
+	// bound.
+	principals := backend.Capabilities().Principals
+	for _, l := range cfg.Listeners {
+		if l.Auth != nil && !principals {
+			return nil, fmt.Errorf("riverstream: listener %q authenticates, and the storage at %s keeps no credentials", l.Name, cfg.Storage.URL)
+		}
+	}
+	for _, l := range cfg.Listeners {
+		bound, err := b.bind(l)
+		if err != nil {
+			return nil, err
+		}
+		b.listeners = append(b.listeners, bound)
+	}
+	if cfg.Admin.Addr != "" {
+		l, err := net.Listen("tcp", cfg.Admin.Addr)
+		if err != nil {
+			return nil, fmt.Errorf("riverstream: the operations endpoint at %s: %w", cfg.Admin.Addr, err)
+		}
+		b.admin = l
+		b.http = &http.Server{Handler: b.adminHandler(), ReadHeaderTimeout: 10 * time.Second}
+	}
+	failed = false
+	return b, nil
+}
+
+// releaseListeners closes the listeners bound so far, when New fails.
+func (b *Broker) releaseListeners() {
+	for _, l := range b.listeners {
+		_ = l.net.Close()
+	}
+	if b.admin != nil {
+		_ = b.admin.Close()
+	}
+}
+
+// bind binds the listener and makes the server serving it.
+func (b *Broker) bind(l Listener) (*boundListener, error) {
+	netListener, err := net.Listen("tcp", l.Addr)
+	if err != nil {
+		return nil, fmt.Errorf("riverstream: listener %q at %s: %w", l.Name, l.Addr, err)
+	}
+	bound := &boundListener{cfg: l, net: netListener, addr: reachableAddr(l, netListener.Addr())}
+	server, err := b.kafkaServer(l, &netListener)
+	if err != nil {
+		_ = netListener.Close()
+		return nil, err
+	}
+	bound.server, bound.net = server, netListener
+	return bound, nil
+}
+
+// kafkaServer is the Kafka protocol as served on the listener, which it may
+// have served over TLS: the listener is wrapped in place when so.
+func (b *Broker) kafkaServer(l Listener, netListener *net.Listener) (protocol.Server, error) {
+	cfg := b.cfg.Kafka
+	cfg.NodeID, cfg.ClusterID = b.cfg.NodeID, b.clusterID
+	cfg.AdvertisedListener, cfg.Observer, cfg.Logger = l.Advertised, b.metrics, b.logger
+	if l.Auth != nil {
+		// The credentials are the storage's, which keeps them.
+		authCfg := *l.Auth
+		authCfg.Credentials, _ = store.AsPrincipalStore(b.store)
+		authenticator, err := auth.New(authCfg)
+		if err != nil {
+			return nil, fmt.Errorf("riverstream: listener %q: %w", l.Name, err)
+		}
+		cfg.Auth = authenticator
+	}
+	server, err := kafka.New(cfg, b.engine)
+	if err != nil {
+		return nil, fmt.Errorf("riverstream: listener %q: %w", l.Name, err)
+	}
+	if l.TLS != nil {
+		tlsCfg, err := l.TLS.tlsConfig()
+		if err != nil {
+			return nil, fmt.Errorf("riverstream: listener %q: %w", l.Name, err)
+		}
+		// The handshake may take as long as the protocol lets a frame.
+		*netListener = &tlsListener{Listener: *netListener, cfg: tlsCfg, timeout: server.Config().Timeout}
+	}
+	return server, nil
+}
+
+// reachableAddr is where a client on this machine reaches the listener:
+// what it advertises, or, failing that, what it bound, with a bind to every
+// address told as one to the loopback.
+func reachableAddr(l Listener, bound net.Addr) string {
+	if l.Advertised != "" {
+		return l.Advertised
+	}
+	host, port, err := net.SplitHostPort(bound.String())
+	if err != nil {
+		return bound.String()
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// Config is the broker's config, with its defaults filled in.
+func (b *Broker) Config() Config { return b.cfg }
+
+// ClusterID is the id the broker presents as.
+func (b *Broker) ClusterID() string { return b.clusterID }
+
+// Engine is the broker's engine, for a caller that does in process what a
+// client does over the wire.
+func (b *Broker) Engine() *engine.Engine { return b.engine }
+
+// Store is the broker's storage backend.
+func (b *Broker) Store() store.Store { return b.store }
+
+// Addr is where a client on this machine reaches the listener named, and
+// whether there is one.
+func (b *Broker) Addr(name string) (string, bool) {
+	for _, l := range b.listeners {
+		if l.cfg.Name == name {
+			return l.addr, true
+		}
+	}
+	return "", false
+}
+
+// KafkaAddr is where a client on this machine reaches the first Kafka
+// listener.
+func (b *Broker) KafkaAddr() string {
+	for _, l := range b.listeners {
+		if l.cfg.Protocol == ProtocolKafka {
+			return l.addr
+		}
+	}
+	return ""
+}
+
+// AdminAddr is where the operations endpoint is, and "" when there is none.
+func (b *Broker) AdminAddr() string {
+	if b.admin == nil {
+		return ""
+	}
+	return reachableAddr(Listener{}, b.admin.Addr())
+}
+
+// Run serves the broker until the context ends or Close is called. It
+// returns nil when either does, once the connections have been let go.
+//
+// Run serves a broker once: a broker that stopped is not served again.
+func (b *Broker) Run(ctx context.Context) error {
+	if !b.ran.CompareAndSwap(false, true) {
+		return errors.New("riverstream: Run serves a broker once")
+	}
+	// The servers are launched under the lock, so that a stop never finds
+	// them half launched: a broker closed before it was ever run launches
+	// none.
+	b.mu.Lock()
+	serving := b.serveCtx.Err() == nil
+	if serving {
+		for _, l := range b.listeners {
+			b.serving.Add(1)
+			go b.serveListener(l)
+		}
+		if b.admin != nil {
+			b.serving.Add(1)
+			go b.serveAdmin()
+		}
+		b.serving.Add(1)
+		go func() {
+			defer b.serving.Done()
+			_ = b.engine.RunMaintenance(b.serveCtx)
+		}()
+		b.launched = true
+	}
+	b.mu.Unlock()
+	if !serving {
+		return nil
+	}
+
+	select {
+	case <-ctx.Done():
+	case <-b.serveCtx.Done():
+	}
+	b.stopServing()
+	b.serving.Wait()
+	return nil
+}
+
+// serveListener serves a listener until it is stopped.
+func (b *Broker) serveListener(l *boundListener) {
+	defer b.serving.Done()
+	cfg := protocol.ServeConfig{MaxConnections: l.cfg.MaxConnections, DrainFor: l.cfg.DrainFor}
+	err := protocol.Serve(b.serveCtx, l.net, l.server, cfg)
+	switch {
+	case err == nil:
+		b.logger.Debug("listener stopped", "listener", l.cfg.Name)
+	case b.serveCtx.Err() != nil:
+		b.logger.Debug("listener stopped with the broker", "listener", l.cfg.Name, "err", err)
+	default:
+		b.logger.Error("a listener stopped serving, and the broker with it", "listener", l.cfg.Name, "err", err)
+		b.stopServing()
+	}
+}
+
+// serveAdmin serves the operations endpoint until it is stopped.
+func (b *Broker) serveAdmin() {
+	defer b.serving.Done()
+	if err := b.http.Serve(b.admin); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		b.logger.Error("the operations endpoint stopped serving, and the broker with it", "err", err)
+		b.stopServing()
+	}
+}
+
+// stopServing has the servers stop, and lets go of what they were serving.
+// It is safe to call more than once.
+func (b *Broker) stopServing() {
+	b.stop()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	// A server not running cannot let its listener go itself.
+	for _, l := range b.listeners {
+		_ = l.net.Close()
+	}
+	if b.http != nil {
+		_ = b.http.Close()
+	} else if b.admin != nil {
+		_ = b.admin.Close()
+	}
+}
+
+// Close stops the broker if it is serving, waits for the connections to be
+// let go, and releases the storage. It is safe to call more than once, and
+// returns what the storage did the first time.
+func (b *Broker) Close() error {
+	b.closeOnce.Do(func() {
+		b.stopServing()
+		b.serving.Wait()
+		b.closeErr = b.store.Close()
+	})
+	return b.closeErr
+}
