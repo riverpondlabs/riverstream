@@ -50,11 +50,37 @@ type (
 		// ListPrincipals returns every credential.
 		ListPrincipals(ctx context.Context) ([]PrincipalCredential, error)
 	}
+
+	// LocationStore says where a backend keeps its data. A protocol whose
+	// clients ask a broker after its log directories answers with it.
+	LocationStore interface {
+		// Location returns where the data is kept, as it is now.
+		Location() Location
+	}
 )
+
+// Location is where a backend keeps its data.
+type Location struct {
+	// Dir is the directory the data is kept in: an absolute path, or a name
+	// standing for storage that is on no disk, such as ":memory:".
+	Dir string
+	// TotalBytes and UsableBytes are the room of the volume Dir is on: its
+	// size, and what is free of it for this process. Both are -1 when Dir
+	// is on no disk, or the volume cannot be told of.
+	TotalBytes  int64
+	UsableBytes int64
+}
 
 // AsPrincipalStore returns the backend's PrincipalStore, and whether it has
 // one.
 func AsPrincipalStore(s Store) (PrincipalStore, bool) {
 	p, ok := s.(PrincipalStore)
 	return p, ok
+}
+
+// AsLocationStore returns the backend's LocationStore, and whether it has
+// one.
+func AsLocationStore(s Store) (LocationStore, bool) {
+	l, ok := s.(LocationStore)
+	return l, ok
 }

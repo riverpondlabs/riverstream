@@ -348,6 +348,67 @@ func TestOpenARelativeURL(t *testing.T) {
 	}
 }
 
+// Location tells of the directory the database file is in, found from the
+// working directory as it is when the database is opened, and of the room on
+// its volume. A memory database is nowhere on a disk.
+func TestLocation(t *testing.T) {
+	ctx := context.Background()
+	// Every backend of this package says where it is.
+	locationOf := func(s store.Store) store.Location {
+		t.Helper()
+		l, ok := store.AsLocationStore(s)
+		if !ok {
+			t.Fatal("the backend says nowhere")
+		}
+		return l.Location()
+	}
+	dir := t.TempDir()
+	s, err := Open(ctx, filepath.Join(dir, "stream.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	where := locationOf(s)
+	if where.Dir != abs {
+		t.Errorf("Dir = %q, want %q", where.Dir, abs)
+	}
+	if where.TotalBytes <= 0 || where.UsableBytes <= 0 || where.UsableBytes > where.TotalBytes {
+		t.Errorf("the volume has %d bytes, %d usable; want room, and no more usable than there is", where.TotalBytes, where.UsableBytes)
+	}
+
+	// A relative path is under the working directory as it is when the
+	// database is opened, and told of as absolute from then on, wherever
+	// the working directory goes after.
+	t.Chdir(t.TempDir())
+	rel, err := Open(ctx, filepath.Join("data", "stream.db"))
+	if err != nil {
+		t.Fatalf("Open a relative path: %v", err)
+	}
+	t.Cleanup(func() { _ = rel.Close() })
+	abs, err = filepath.Abs("data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	if where := locationOf(rel); where.Dir != abs {
+		t.Errorf("Dir = %q, want %q", where.Dir, abs)
+	}
+
+	// A memory database is nowhere on a disk.
+	m, err := Open(ctx, memory)
+	if err != nil {
+		t.Fatalf("Open a memory database: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if where := locationOf(m); where != (store.Location{Dir: memory, TotalBytes: -1, UsableBytes: -1}) {
+		t.Errorf("a memory database is at %+v, want nowhere", where)
+	}
+}
+
 func TestCancelledContextIsReturnedAsItself(t *testing.T) {
 	s := openFile(t)
 	ctx, cancel := context.WithCancel(context.Background())

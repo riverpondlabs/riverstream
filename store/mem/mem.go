@@ -94,6 +94,12 @@ func (b *Backend) Capabilities() store.Capabilities {
 	return store.Capabilities{Principals: true}
 }
 
+// Location says that the data is in memory, on no disk there is room to
+// tell of.
+func (b *Backend) Location() store.Location {
+	return store.Location{Dir: ":memory:", TotalBytes: -1, UsableBytes: -1}
+}
+
 // Close closes the backend. Its data stays until the last reference to it
 // goes, but the backend refuses every call.
 func (b *Backend) Close() error {

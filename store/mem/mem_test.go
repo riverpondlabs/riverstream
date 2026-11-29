@@ -55,6 +55,17 @@ func TestRegistry(t *testing.T) {
 	}
 }
 
+// Location says the data is in memory, where there is no volume to tell of.
+func TestLocation(t *testing.T) {
+	l, ok := store.AsLocationStore(New())
+	if !ok {
+		t.Fatal("the backend says nowhere")
+	}
+	if where := l.Location(); where != (store.Location{Dir: ":memory:", TotalBytes: -1, UsableBytes: -1}) {
+		t.Errorf("Location = %+v, want nowhere on a disk", where)
+	}
+}
+
 func mustParse(t *testing.T, rawURL string) *url.URL {
 	t.Helper()
 	u, err := url.Parse(rawURL)

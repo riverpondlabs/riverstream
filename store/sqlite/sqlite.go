@@ -170,13 +170,17 @@ type Backend struct {
 	// it for reads too.
 	mu     sync.Mutex
 	memory bool
+	// dir is the absolute path of the directory the database file is in,
+	// which Location tells of with the room left on its volume.
+	dir    string
 	closed atomic.Bool
 }
 
 // open opens the database at path and brings its schema up to date. A
 // relative path is under the working directory as it is now, and the
 // database is named by its absolute path from here on: SQLite takes a file
-// URI with no authority behind its slash.
+// URI with no authority behind its slash, and the directory the database is
+// in is told of as absolute.
 func open(ctx context.Context, path string, opt options) (*Backend, error) {
 	isMemory := path == memory
 	if !isMemory {
@@ -192,8 +196,9 @@ func open(ctx context.Context, path string, opt options) (*Backend, error) {
 	if err != nil {
 		return nil, errs.Wrapf(err, errs.Unavailable, "open %s", path)
 	}
-	b := &Backend{writes: writes, reads: writes, memory: isMemory}
+	b := &Backend{writes: writes, reads: writes, memory: isMemory, dir: memory}
 	if !isMemory {
+		b.dir = filepath.Dir(path)
 		// Readers get connections of their own, so that they never
 		// queue behind a write, and a write never behind them.
 		if b.reads, err = openPool(dsn, opt.maxOpenConns); err != nil {
