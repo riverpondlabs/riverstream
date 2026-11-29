@@ -79,6 +79,9 @@ func (e *Engine) CreateStream(ctx context.Context, req CreateStreamRequest) (dom
 	if err != nil {
 		return domain.Stream{}, err
 	}
+	lock := e.configLock(req.Name)
+	lock.Lock()
+	defer lock.Unlock()
 	stream, err := e.store.CreateStream(ctx, domain.NewStream{Name: req.Name, Partitions: partitions, Config: req.Config})
 	if err != nil {
 		return domain.Stream{}, err
@@ -89,6 +92,9 @@ func (e *Engine) CreateStream(ctx context.Context, req CreateStreamRequest) (dom
 
 // DeleteStream removes a stream with its records.
 func (e *Engine) DeleteStream(ctx context.Context, name string) error {
+	lock := e.configLock(name)
+	lock.Lock()
+	defer lock.Unlock()
 	err := e.store.DeleteStream(ctx, name)
 	e.cache.remove(name)
 	return err
