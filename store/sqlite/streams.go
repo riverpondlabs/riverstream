@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	stderrors "errors"
+	"strings"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/errors"
@@ -182,26 +183,56 @@ func (b *Backend) ListStreams(ctx context.Context, names []string) ([]store.Stre
 			return streams, wrap(rows.Err())
 		})
 	}
-	// A name asked for twice is answered once, and in the order asked.
+	// A name asked for twice is answered once, and in the order asked. The
+	// names go in one query at a time, rather than one query a name.
 	return read(ctx, b, func(tx *sql.Tx) ([]store.Stream, error) {
 		seen := make(map[string]struct{}, len(names))
-		streams := make([]store.Stream, 0, len(names))
+		wanted := make([]string, 0, len(names))
 		for _, name := range names {
 			if _, dup := seen[name]; dup {
 				continue
 			}
 			seen[name] = struct{}{}
-			stream, err := scanStream(tx.QueryRowContext(ctx, `select `+streamColumns+` from streams where name = ?`, name))
-			if stderrors.Is(err, errors.UnknownStream) {
-				continue
+			wanted = append(wanted, name)
+		}
+		found := make(map[string]store.Stream, len(wanted))
+		for start := 0; start < len(wanted); start += 500 {
+			end := min(start+500, len(wanted))
+			args := make([]any, 0, end-start)
+			for _, name := range wanted[start:end] {
+				args = append(args, name)
 			}
+			rows, err := tx.QueryContext(ctx, `select `+streamColumns+` from streams where name in (`+placeholders(len(args))+`)`, args...)
 			if err != nil {
-				return nil, err
+				return nil, wrap(err)
 			}
-			streams = append(streams, stream)
+			for rows.Next() {
+				stream, err := scanStream(rows)
+				if err != nil {
+					_ = rows.Close()
+					return nil, err
+				}
+				found[stream.Name] = stream
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return nil, wrap(err)
+			}
+			_ = rows.Close()
+		}
+		streams := make([]store.Stream, 0, len(found))
+		for _, name := range wanted {
+			if stream, ok := found[name]; ok {
+				streams = append(streams, stream)
+			}
 		}
 		return streams, nil
 	})
+}
+
+// placeholders is n question marks, separated by commas.
+func placeholders(n int) string {
+	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
 
 // streamConfig reads the configuration set on a stream, in a transaction.

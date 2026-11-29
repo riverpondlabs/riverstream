@@ -3,8 +3,8 @@ package engine
 import (
 	"context"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
-	"github.com/riverpondlabs/riverstream/store"
 )
 
 // Timestamps that ask a ListOffset for a position rather than a time.
@@ -47,7 +47,7 @@ type ListOffsetResult struct {
 func (e *Engine) ListOffsets(ctx context.Context, stream string, offsets []ListOffset) []ListOffsetResult {
 	results := make([]ListOffsetResult, len(offsets))
 	for i, o := range offsets {
-		ref := store.PartitionRef{Stream: stream, Partition: o.Partition}
+		ref := domain.PartitionRef{Stream: stream, Partition: o.Partition}
 		result := ListOffsetResult{Partition: o.Partition, Offset: -1, Timestamp: -1}
 		switch {
 		case o.Timestamp == LatestOffset, o.Timestamp == EarliestOffset:
@@ -116,7 +116,7 @@ func (e *Engine) DeleteRecords(ctx context.Context, stream string, partitions []
 			results[i] = result
 			continue
 		}
-		ref := store.PartitionRef{Stream: stream, Partition: p.Partition}
+		ref := domain.PartitionRef{Stream: stream, Partition: p.Partition}
 		w, err := e.store.Watermarks(ctx, ref)
 		if err != nil {
 			result.Err = err

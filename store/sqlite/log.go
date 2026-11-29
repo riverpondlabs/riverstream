@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	stderrors "errors"
+	"strings"
 
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
@@ -52,11 +53,12 @@ func (b *Backend) Append(ctx context.Context, ref store.PartitionRef, batches []
 	})
 }
 
-// parseStored reads the batch stored at an offset.
+// parseStored reads the batch stored at an offset. A batch that cannot be
+// read back is corrupt storage, not a backend that is unavailable.
 func parseStored(raw []byte, first int64) (*record.Batch, error) {
 	batch, err := record.Parse(raw)
 	if err != nil {
-		return nil, errors.Wrapf(err, errors.Unavailable, "the batch stored at offset %d", first)
+		return nil, errors.Wrapf(err, errors.CorruptRecord, "the batch stored at offset %d", first)
 	}
 	return batch, nil
 }
@@ -69,7 +71,7 @@ func storedBatch(raw []byte, first, last int64) (*record.Batch, error) {
 		return nil, err
 	}
 	if batch.BaseOffset != first || batch.LastOffset() != last {
-		return nil, errors.New(errors.Unavailable, "the batch stored at offset %d says it ends at %d, where the index says %d", first, batch.LastOffset(), last)
+		return nil, errors.New(errors.CorruptRecord, "the batch stored at offset %d says it ends at %d, where the index says %d", first, batch.LastOffset(), last)
 	}
 	return batch, nil
 }
@@ -82,7 +84,7 @@ func recordsOf(raw []byte, first int64) ([]record.Record, error) {
 	}
 	records, err := batch.Records()
 	if err != nil {
-		return nil, errors.Wrapf(err, errors.Unavailable, "the records of the batch stored at offset %d", first)
+		return nil, errors.Wrapf(err, errors.CorruptRecord, "the records of the batch stored at offset %d", first)
 	}
 	return records, nil
 }
@@ -144,6 +146,78 @@ func (b *Backend) Watermarks(ctx context.Context, ref store.PartitionRef) (store
 	return read(ctx, b, func(tx *sql.Tx) (store.Watermarks, error) {
 		p, err := partition(ctx, tx, ref)
 		return p.Watermarks, err
+	})
+}
+
+// WatermarksMany returns the watermarks of each partition named, in one read
+// transaction and one query at a time.
+func (b *Backend) WatermarksMany(ctx context.Context, refs []store.PartitionRef) ([]store.PartitionWatermark, error) {
+	if len(refs) == 0 {
+		return []store.PartitionWatermark{}, nil
+	}
+	return read(ctx, b, func(tx *sql.Tx) ([]store.PartitionWatermark, error) {
+		out := make([]store.PartitionWatermark, len(refs))
+		for i, ref := range refs {
+			out[i].Ref = ref
+		}
+		byRef := make(map[store.PartitionRef][]int, len(refs))
+		for i, ref := range refs {
+			byRef[ref] = append(byRef[ref], i)
+		}
+		for start := 0; start < len(refs); start += 400 {
+			end := min(start+400, len(refs))
+			var values strings.Builder
+			args := make([]any, 0, 2*(end-start))
+			for i, ref := range refs[start:end] {
+				if i > 0 {
+					values.WriteString(",")
+				}
+				values.WriteString("(?,?)")
+				args = append(args, ref.Stream, ref.Partition)
+			}
+			rows, err := tx.QueryContext(ctx, `
+				with wanted(name, partition) as (values `+values.String()+`)
+				select w.name, w.partition, s.name,
+				       p.log_start_offset, p.log_end_offset, p.size_bytes
+				from wanted w
+				left join streams s on s.name = w.name
+				left join stream_partitions p
+				       on p.stream_id = s.seq and p.partition = w.partition`, args...)
+			if err != nil {
+				return nil, wrap(err)
+			}
+			for rows.Next() {
+				var name string
+				var number int32
+				var streamName sql.NullString
+				var startOffset, endOffset, size sql.NullInt64
+				if err := rows.Scan(&name, &number, &streamName, &startOffset, &endOffset, &size); err != nil {
+					_ = rows.Close()
+					return nil, wrap(err)
+				}
+				ref := store.PartitionRef{Stream: name, Partition: number}
+				for _, i := range byRef[ref] {
+					switch {
+					case !streamName.Valid:
+						out[i].Err = errors.New(errors.UnknownStream, "stream %q", name)
+					case !startOffset.Valid:
+						out[i].Err = errors.New(errors.UnknownPartition, "partition %d of stream %q", number, name)
+					default:
+						out[i].Watermarks = store.Watermarks{
+							LogStartOffset: startOffset.Int64,
+							LogEndOffset:   endOffset.Int64,
+							SizeBytes:      size.Int64,
+						}
+					}
+				}
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return nil, wrap(err)
+			}
+			_ = rows.Close()
+		}
+		return out, nil
 	})
 }
 

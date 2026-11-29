@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/engine"
 	"github.com/riverpondlabs/riverstream/errors"
-	"github.com/riverpondlabs/riverstream/store"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -42,11 +42,11 @@ func (s *Server) metadata(r *request, q *kmsg.MetadataRequest) (*kmsg.MetadataRe
 	var names []string
 	for _, t := range q.Topics {
 		if t.Topic == nil {
-			if store.StreamID(t.TopicID).IsZero() {
+			if domain.ID(t.TopicID).IsZero() {
 				// Neither a name nor an id.
 				continue
 			}
-			stream, err := s.engine.GetStreamByID(r.ctx, store.StreamID(t.TopicID))
+			stream, err := s.engine.GetStreamByID(r.ctx, domain.ID(t.TopicID))
 			if err != nil {
 				if !stderrors.Is(err, errors.UnknownStream) {
 					return nil, err
@@ -62,7 +62,7 @@ func (s *Server) metadata(r *request, q *kmsg.MetadataRequest) (*kmsg.MetadataRe
 		wanted, names = append(wanted, t), append(names, *t.Topic)
 	}
 
-	if q.AllowAutoTopicCreation && s.engine.Config().AutoCreateStreams {
+	if q.AllowAutoTopicCreation && s.engine.AutoCreateStreams() {
 		// A missing topic is made rather than reported, so that a
 		// client finding a topic nobody made yet finds it there.
 		if _, err := s.engine.EnsureStreams(r.ctx, names); err != nil {
@@ -73,7 +73,7 @@ func (s *Server) metadata(r *request, q *kmsg.MetadataRequest) (*kmsg.MetadataRe
 	if err != nil {
 		return nil, err
 	}
-	found := make(map[string]store.Stream, len(streams))
+	found := make(map[string]domain.Stream, len(streams))
 	for _, stream := range streams {
 		found[stream.Name] = stream
 	}
@@ -95,7 +95,7 @@ func (s *Server) metadata(r *request, q *kmsg.MetadataRequest) (*kmsg.MetadataRe
 
 // topicIn is a stream's entry in metadata. Every partition is led by the one
 // broker there is, which is its only replica, and in sync.
-func (s *Server) topicIn(stream store.Stream) kmsg.MetadataResponseTopic {
+func (s *Server) topicIn(stream domain.Stream) kmsg.MetadataResponseTopic {
 	name := stream.Name
 	out := defaults(&kmsg.MetadataResponseTopic{Topic: &name, TopicID: [16]byte(stream.ID), IsInternal: engine.IsInternalStream(name)})
 	for p := int32(0); p < stream.Partitions; p++ {
@@ -207,7 +207,7 @@ const defaultPartitionLimit = 2000
 
 // partitionsIn is a stream's partitions from the first one on, as many as
 // the page has room for, which it takes from room.
-func (s *Server) partitionsIn(stream store.Stream, from int32, room *int) []kmsg.DescribeTopicPartitionsResponseTopicPartition {
+func (s *Server) partitionsIn(stream domain.Stream, from int32, room *int) []kmsg.DescribeTopicPartitionsResponseTopicPartition {
 	var out []kmsg.DescribeTopicPartitionsResponseTopicPartition
 	for p := from; p < stream.Partitions && *room > 0; p++ {
 		*room--

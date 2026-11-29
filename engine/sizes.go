@@ -3,7 +3,7 @@ package engine
 import (
 	"context"
 
-	"github.com/riverpondlabs/riverstream/store"
+	"github.com/riverpondlabs/riverstream/domain"
 )
 
 // PartitionSize is how much a partition's log holds.
@@ -20,10 +20,21 @@ type PartitionSize struct {
 // partitions were asked for. A partition that does not exist is an error in
 // its place.
 func (e *Engine) PartitionSizes(ctx context.Context, stream string, partitions []int32) []PartitionSize {
-	sizes := make([]PartitionSize, len(partitions))
+	refs := make([]domain.PartitionRef, len(partitions))
 	for i, p := range partitions {
-		w, err := e.store.Watermarks(ctx, store.PartitionRef{Stream: stream, Partition: p})
-		sizes[i] = PartitionSize{Partition: p, SizeBytes: w.SizeBytes, Err: err}
+		refs[i] = domain.PartitionRef{Stream: stream, Partition: p}
+	}
+	told, err := e.store.WatermarksMany(ctx, refs)
+	if err != nil {
+		sizes := make([]PartitionSize, len(partitions))
+		for i, p := range partitions {
+			sizes[i] = PartitionSize{Partition: p, Err: err}
+		}
+		return sizes
+	}
+	sizes := make([]PartitionSize, len(told))
+	for i, one := range told {
+		sizes[i] = PartitionSize{Partition: one.Ref.Partition, SizeBytes: one.Watermarks.SizeBytes, Err: one.Err}
 	}
 	return sizes
 }

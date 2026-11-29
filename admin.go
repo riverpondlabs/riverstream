@@ -2,9 +2,12 @@ package riverstream
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
+	"net"
 	"net/http"
-
+	"strings"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/internal/metrics"
@@ -25,7 +28,48 @@ func (b *Broker) adminHandler() http.Handler {
 	mux.HandleFunc("GET "+healthPath, b.serveHealth)
 	mux.HandleFunc("GET "+statsPath, b.serveStats)
 	mux.HandleFunc("GET "+metricsPath, b.serveMetrics)
-	return mux
+	if b.cfg.Admin.Token == "" {
+		return mux
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !adminTokenMatches(r, b.cfg.Admin.Token) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="riverstream"`)
+			http.Error(w, "the operations endpoint needs its token", http.StatusUnauthorized)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// adminTokenMatches says whether the request carries the token, in either of
+// the two forms the endpoint takes. The comparison is constant-time, and
+// hashes both sides so that it does not tell their lengths apart.
+func adminTokenMatches(r *http.Request, token string) bool {
+	provided := r.Header.Get("X-Admin-Token")
+	if provided == "" {
+		if bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+			provided = bearer
+		}
+	}
+	want, got := sha256.Sum256([]byte(token)), sha256.Sum256([]byte(provided))
+	return subtle.ConstantTimeCompare(want[:], got[:]) == 1
+}
+
+// loopbackAddr says whether the address binds only the local machine. An
+// address that cannot be parsed is not taken as loopback.
+func loopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "" {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return strings.EqualFold(host, "localhost")
+	}
+	return ip.IsLoopback()
 }
 
 // serveHealth says whether the broker can serve: its storage answers.
@@ -80,7 +124,7 @@ func (b *Broker) serveStats(w http.ResponseWriter, r *http.Request) {
 	out := stats{
 		Version:       VersionString(),
 		ClusterID:     b.clusterID,
-		NodeID:        b.cfg.NodeID,
+		NodeID:        b.cfg.nodeID(),
 		Storage:       b.cfg.Storage.URL,
 		UptimeSeconds: b.metrics.Uptime().Seconds(),
 		Stats:         b.metrics.Snapshot(),

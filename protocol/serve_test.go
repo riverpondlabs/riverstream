@@ -273,3 +273,33 @@ func TestServeEndsWithItsListener(t *testing.T) {
 		t.Errorf("a connection was answered %q after the listener was closed", echoed)
 	}
 }
+
+// A connection being prepared, as TLS does its handshake, holds up no other
+// connection: the listener has accepted it and moved on.
+func TestPrepareDoesNotHoldTheListener(t *testing.T) {
+	var first atomic.Bool
+	preparing := make(chan struct{})
+	release := make(chan struct{})
+	s := start(t, 0, protocol.ServeConfig{Prepare: func(ctx context.Context, conn net.Conn) (net.Conn, error) {
+		if first.CompareAndSwap(false, true) {
+			close(preparing)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return conn, nil
+	}})
+	_ = dial(t, s.addr)
+	select {
+	case <-preparing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first connection was not prepared")
+	}
+	other := dial(t, s.addr)
+	if echoed, err := ask(t, other, []byte("second")); err != nil || string(echoed) != "second" {
+		t.Errorf("a second connection while the first is prepared: %q, %v", echoed, err)
+	}
+	close(release)
+}

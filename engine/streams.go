@@ -6,8 +6,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
-	"github.com/riverpondlabs/riverstream/store"
 )
 
 // MaxStreamNameLength is the longest name a stream may have.
@@ -64,24 +64,24 @@ type CreateStreamRequest struct {
 // CreateStream creates a stream. It fails with errors.InvalidStreamName,
 // errors.InvalidPartitionCount or errors.InvalidConfig for a request it cannot
 // take, and with errors.StreamExists when a stream of that name is there.
-func (e *Engine) CreateStream(ctx context.Context, req CreateStreamRequest) (store.Stream, error) {
+func (e *Engine) CreateStream(ctx context.Context, req CreateStreamRequest) (domain.Stream, error) {
 	if err := ValidateStreamName(req.Name); err != nil {
-		return store.Stream{}, err
+		return domain.Stream{}, err
 	}
 	partitions := req.Partitions
 	if partitions == 0 {
 		partitions = e.cfg.DefaultPartitions
 	}
 	if partitions < 0 {
-		return store.Stream{}, errors.New(errors.InvalidPartitionCount, "%d partitions", partitions)
+		return domain.Stream{}, errors.New(errors.InvalidPartitionCount, "%d partitions", partitions)
 	}
 	settings, err := e.parseSettings(req.Config)
 	if err != nil {
-		return store.Stream{}, err
+		return domain.Stream{}, err
 	}
-	stream, err := e.store.CreateStream(ctx, store.NewStream{Name: req.Name, Partitions: partitions, Config: req.Config})
+	stream, err := e.store.CreateStream(ctx, domain.NewStream{Name: req.Name, Partitions: partitions, Config: req.Config})
 	if err != nil {
-		return store.Stream{}, err
+		return domain.Stream{}, err
 	}
 	e.cache.put(req.Name, settings)
 	return stream, nil
@@ -95,18 +95,18 @@ func (e *Engine) DeleteStream(ctx context.Context, name string) error {
 }
 
 // GetStream returns a stream, or errors.UnknownStream.
-func (e *Engine) GetStream(ctx context.Context, name string) (store.Stream, error) {
+func (e *Engine) GetStream(ctx context.Context, name string) (domain.Stream, error) {
 	return e.store.GetStream(ctx, name)
 }
 
 // GetStreamByID returns the stream with an ID, or errors.UnknownStream.
-func (e *Engine) GetStreamByID(ctx context.Context, id store.StreamID) (store.Stream, error) {
+func (e *Engine) GetStreamByID(ctx context.Context, id domain.ID) (domain.Stream, error) {
 	return e.store.GetStreamByID(ctx, id)
 }
 
 // ListStreams returns the named streams in the order asked for, leaving out
 // those that do not exist. With no names it returns every stream.
-func (e *Engine) ListStreams(ctx context.Context, names []string) ([]store.Stream, error) {
+func (e *Engine) ListStreams(ctx context.Context, names []string) ([]domain.Stream, error) {
 	return e.store.ListStreams(ctx, names)
 }
 
@@ -118,7 +118,7 @@ func (e *Engine) ListStreams(ctx context.Context, names []string) ([]store.Strea
 // A stream the system owns, whose name starts with "__", is never created on
 // demand, nor is one whose name a stream cannot have. Both are left out, as
 // they would be by ListStreams.
-func (e *Engine) EnsureStreams(ctx context.Context, names []string) ([]store.Stream, error) {
+func (e *Engine) EnsureStreams(ctx context.Context, names []string) ([]domain.Stream, error) {
 	if !e.cfg.AutoCreateStreams {
 		return e.ListStreams(ctx, names)
 	}
@@ -141,7 +141,10 @@ func (e *Engine) EnsureStreams(ctx context.Context, names []string) ([]store.Str
 			continue
 		}
 		if _, err := e.CreateStream(ctx, CreateStreamRequest{Name: name}); err != nil && !stderrors.Is(err, errors.StreamExists) {
-			e.log.Warn("could not create a stream on demand", "stream", name, "err", err)
+			// A stream that could not be made is the caller's to
+			// know: answering with a list that leaves it out would
+			// look like it never existed.
+			return nil, err
 		}
 	}
 	return e.ListStreams(ctx, names)
@@ -163,11 +166,13 @@ func (e *Engine) StreamConfig(ctx context.Context, name string) (map[string]stri
 // the configuration as it is afterwards. It fails with errors.InvalidConfig
 // when an entry the engine reads would not make sense afterwards, and
 // changes nothing. It fails with errors.UnknownStream.
-func (e *Engine) AlterStreamConfig(ctx context.Context, name string, ops []store.ConfigOp) (map[string]string, error) {
+func (e *Engine) AlterStreamConfig(ctx context.Context, name string, ops []domain.ConfigOp) (map[string]string, error) {
 	// The settings are worked out from the configuration as it will be,
-	// which no other caller may change until they are stored.
-	e.cache.mu.Lock()
-	defer e.cache.mu.Unlock()
+	// and no reader of the same stream may cache the old value between
+	// the read and the write.
+	lock := e.configLock(name)
+	lock.Lock()
+	defer lock.Unlock()
 
 	current, err := e.store.GetStreamConfig(ctx, name)
 	if err != nil {
@@ -178,22 +183,28 @@ func (e *Engine) AlterStreamConfig(ctx context.Context, name string, ops []store
 		return nil, err
 	}
 	config, err := e.store.AlterStreamConfig(ctx, name, ops)
-	e.cache.drop(name)
+	e.cache.remove(name)
 	return config, err
+}
+
+// configLock is the lock of one stream's configuration.
+func (e *Engine) configLock(name string) *sync.Mutex {
+	lock, _ := e.configLocks.LoadOrStore(name, &sync.Mutex{})
+	return lock.(*sync.Mutex)
 }
 
 // applyOps returns the configuration as it is once the changes are applied
 // to it.
-func applyOps(config map[string]string, ops []store.ConfigOp) map[string]string {
+func applyOps(config map[string]string, ops []domain.ConfigOp) map[string]string {
 	next := make(map[string]string, len(config)+len(ops))
 	for name, value := range config {
 		next[name] = value
 	}
 	for _, op := range ops {
 		switch op.Op {
-		case store.ConfigSet:
+		case domain.ConfigSet:
 			next[op.Name] = op.Value
-		case store.ConfigDelete:
+		case domain.ConfigDelete:
 			delete(next, op.Name)
 		}
 	}
@@ -204,6 +215,9 @@ func applyOps(config map[string]string, ops []store.ConfigOp) map[string]string 
 // first time they are asked for, and again after a change made through the
 // engine.
 func (e *Engine) settingsOf(ctx context.Context, name string) (streamSettings, error) {
+	lock := e.configLock(name)
+	lock.Lock()
+	defer lock.Unlock()
 	if s, ok := e.cache.get(name); ok {
 		return s, nil
 	}

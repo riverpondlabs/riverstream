@@ -1,7 +1,6 @@
 package config
 
 import (
-	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -45,7 +44,7 @@ func TestLoadDefaults(t *testing.T) {
 	if l.Source != "" || len(l.Overridden) != 0 {
 		t.Errorf("a source %q and overrides %q came from nowhere", l.Source, l.Overridden)
 	}
-	if cfg.Storage.URL != "sqlite:riverstream.db" || cfg.ClusterID != "" || cfg.NodeID != 1 || cfg.Admin.Addr != "" || cfg.Logger == nil {
+	if cfg.Storage.URL != "sqlite:riverstream.db" || cfg.ClusterID != "" || cfg.NodeID == nil || *cfg.NodeID != 1 || cfg.Admin.Addr != "" || cfg.Logger != nil {
 		t.Errorf("the config is %+v", cfg)
 	}
 	if len(cfg.Listeners) != 1 || cfg.Listeners[0].Name != "kafka" || cfg.Listeners[0].Addr != "127.0.0.1:9092" || cfg.Listeners[0].TLS != nil || cfg.Listeners[0].Auth != nil {
@@ -96,7 +95,7 @@ log:
 	if l.Source != flags.Config {
 		t.Errorf("the source is %q", l.Source)
 	}
-	if cfg.Storage.URL != "sqlite:/var/lib/riverstream/db" || cfg.ClusterID != "a-cluster" || cfg.NodeID != 7 {
+	if cfg.Storage.URL != "sqlite:/var/lib/riverstream/db" || cfg.ClusterID != "a-cluster" || cfg.NodeID == nil || *cfg.NodeID != 7 {
 		t.Errorf("the config is %+v", cfg)
 	}
 	if cfg.Engine.DefaultPartitions != 3 || !cfg.Engine.AutoCreateStreams || cfg.Engine.MaxMessageBytes != 1048576 {
@@ -113,8 +112,8 @@ log:
 	if cfg.Admin.Addr != "127.0.0.1:9100" {
 		t.Errorf("the endpoint is at %q", cfg.Admin.Addr)
 	}
-	if !cfg.Logger.Enabled(context.Background(), 4) || cfg.Logger.Enabled(context.Background(), 0) {
-		t.Error("the logger does not log at warn and above alone")
+	if level, err := l.Level(); err != nil || level != slog.LevelWarn {
+		t.Errorf("Level() = %v, %v; want warn", level, err)
 	}
 }
 
@@ -141,8 +140,8 @@ log:
 	if cfg.Storage.URL != "sqlite:flag.db" || cfg.ClusterID != "from-env" || cfg.Admin.Addr != "127.0.0.1:0" {
 		t.Errorf("the config is %+v", cfg.Storage)
 	}
-	if cfg.Logger.Enabled(context.Background(), 4) || !cfg.Logger.Enabled(context.Background(), 8) {
-		t.Error("the logger does not log at error alone")
+	if level, err := l.Level(); err != nil || level != slog.LevelError {
+		t.Errorf("Level() = %v, %v; want error", level, err)
 	}
 	// The address of the one listener comes from the environment, as the
 	// file names none.
@@ -159,11 +158,12 @@ log:
 	if cfg, _ := l.Broker(); cfg.Listeners[0].Addr != "127.0.0.1:1" {
 		t.Errorf("the listener is at %q", cfg.Listeners[0].Addr)
 	}
-	// But it is nothing to a file that names its own listeners.
-	named := withFile(t, "listeners:\n  - addr: 127.0.0.1:9\n")
+	// An address from the command line overrides the first listener the
+	// file names, as every other override does.
+	named := withFile(t, "listeners:\n  - addr: 127.0.0.1:9\n  - addr: 127.0.0.1:10\n")
 	named.Addr = "127.0.0.1:1"
 	l, _ = Load(named, vars.lookup)
-	if cfg, _ := l.Broker(); cfg.Listeners[0].Addr != "127.0.0.1:9" || len(cfg.Listeners) != 1 {
+	if cfg, _ := l.Broker(); cfg.Listeners[0].Addr != "127.0.0.1:1" || cfg.Listeners[1].Addr != "127.0.0.1:10" || len(cfg.Listeners) != 2 {
 		t.Errorf("the listeners are %+v", cfg.Listeners)
 	}
 }
@@ -227,7 +227,7 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 			DefaultPartitions: ptrTo(int32(11)),
 			AutoCreateTopics:  ptrTo(true),
 			MaxMessageBytes:   ptrTo(12345),
-			Coordinator:       Coordinator{EmptyGroupTTL: ptrTo(30 * time.Minute)},
+			Coordinator:       Coordinator{EmptyGroupTTL: ptrTo(30 * time.Minute), MaxRebalanceTimeout: ptrTo(2 * time.Minute)},
 		},
 		Listeners: []Listener{{
 			Name:           "every-field",
@@ -238,7 +238,7 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 			TLS:            &TLS{Cert: "/tmp/every-field.crt", Key: "/tmp/every-field.key"},
 			Auth:           &Auth{Mechanisms: []string{"PLAIN"}},
 		}},
-		Admin: Admin{Addr: "127.0.0.1:19998"},
+		Admin: Admin{Addr: "127.0.0.1:19998", Token: "every-field-token"},
 		Log:   Log{Level: "debug"},
 	}}
 	cfg, err := loaded.Broker()
@@ -253,12 +253,14 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 	}{
 		{"Storage.URL", cfg.Storage.URL, "sqlite:/tmp/every-field.db"},
 		{"ClusterID", cfg.ClusterID, "every-field-cluster"},
-		{"NodeID", cfg.NodeID, int32(7)},
+		{"NodeID", *cfg.NodeID, int32(7)},
 		{"Engine.DefaultPartitions", cfg.Engine.DefaultPartitions, int32(11)},
 		{"Engine.AutoCreateStreams", cfg.Engine.AutoCreateStreams, true},
 		{"Engine.MaxMessageBytes", cfg.Engine.MaxMessageBytes, 12345},
 		{"Engine.Coordinator.EmptyGroupTTL", cfg.Engine.Coordinator.EmptyGroupTTL, 30 * time.Minute},
+		{"Engine.Coordinator.MaxRebalanceTimeout", cfg.Engine.Coordinator.MaxRebalanceTimeout, 2 * time.Minute},
 		{"Admin.Addr", cfg.Admin.Addr, "127.0.0.1:19998"},
+		{"Admin.Token", cfg.Admin.Token, "every-field-token"},
 	}
 	for _, c := range checks {
 		if c.got != c.want {
@@ -304,8 +306,10 @@ func TestEveryConfigFieldComesFromTheFile(t *testing.T) {
 		"Engine.AutoCreateStreams": true,
 		"Engine.MaxMessageBytes":   true,
 		// The coordinator's settings, as far as the file reaches them.
-		"Engine.Coordinator.EmptyGroupTTL": true,
-		"Admin.Addr":                       true,
+		"Engine.Coordinator.EmptyGroupTTL":       true,
+		"Engine.Coordinator.MaxRebalanceTimeout": true,
+		"Admin.Addr":                             true,
+		"Admin.Token":                            true,
 	}
 	// The fields a file does not set, and why. A whole group is named by
 	// its prefix, which covers every leaf under it.
@@ -322,6 +326,9 @@ func TestEveryConfigFieldComesFromTheFile(t *testing.T) {
 		"Engine.Coordinator.MaxOffsetMetadata":     "the coordinator's own bound; a file does not reach it yet",
 		"Engine.Coordinator.Logger":                "made from the file's log level",
 		"Kafka":                                    "the protocol's settings; a file does not reach them yet",
+		"Storage.Open":                             "a Go opener, which a file cannot name",
+		"Storage.Registry":                         "a Go registry, which a file cannot name",
+		"Protocols":                                "a Go map of protocol factories, which a file cannot name",
 		"Listeners":                                "made from the file's listeners",
 		"Logger":                                   "made from the file's log level",
 		"Observer":                                 "an interface a caller implements in Go; a file cannot name one",

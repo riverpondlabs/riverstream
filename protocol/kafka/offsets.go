@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/engine/coordinator"
 	"github.com/riverpondlabs/riverstream/store"
 	"github.com/twmb/franz-go/pkg/kmsg"
@@ -29,7 +30,7 @@ func (s *Server) offsetCommit(r *request, q *kmsg.OffsetCommitRequest) (*kmsg.Of
 			})
 		}
 	}
-	committed := s.engine.Coordinator().Commit(r.ctx, req)
+	committed := s.groups.Commit(r.ctx, req)
 
 	resp := kmsg.NewOffsetCommitResponse()
 	k := 0
@@ -111,7 +112,7 @@ func (s *Server) committedOf(ctx context.Context, group string, topics []offsetT
 	for _, t := range topics {
 		everything = everything || len(t.partitions) == 0
 	}
-	var refs []store.PartitionRef
+	var refs []domain.PartitionRef
 	if !everything {
 		for _, t := range topics {
 			for _, p := range t.partitions {
@@ -119,7 +120,7 @@ func (s *Server) committedOf(ctx context.Context, group string, topics []offsetT
 			}
 		}
 	}
-	committed, err := s.engine.Coordinator().FetchOffsets(ctx, group, refs)
+	committed, err := s.groups.FetchOffsets(ctx, group, refs)
 	if err != nil {
 		return nil, codeOf(err)
 	}
@@ -159,7 +160,7 @@ func (s *Server) committedOf(ctx context.Context, group string, topics []offsetT
 
 // committedAt is a group's position in a partition, which is uncommitted
 // when the map has none: as for a partition the group never read.
-func committedAt(committed map[store.PartitionRef]store.CommittedOffset, topic string, partition int32) store.CommittedOffset {
+func committedAt(committed map[domain.PartitionRef]store.CommittedOffset, topic string, partition int32) store.CommittedOffset {
 	if c, ok := committed[refOf(topic, partition)]; ok {
 		return c
 	}

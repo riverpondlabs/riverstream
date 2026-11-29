@@ -3,7 +3,7 @@ package engine
 import (
 	"sync"
 
-	"github.com/riverpondlabs/riverstream/store"
+	"github.com/riverpondlabs/riverstream/domain"
 )
 
 // notifier wakes the reads that wait on a partition when records arrive in
@@ -17,7 +17,7 @@ import (
 // nobody reads holds no entry.
 type notifier struct {
 	mu   sync.Mutex
-	open map[store.PartitionRef]*subscription
+	open map[domain.PartitionRef]*subscription
 }
 
 // subscription is a channel readers of a partition wait on, and how many are
@@ -28,13 +28,13 @@ type subscription struct {
 }
 
 func newNotifier() notifier {
-	return notifier{open: map[store.PartitionRef]*subscription{}}
+	return notifier{open: map[domain.PartitionRef]*subscription{}}
 }
 
 // wait returns a channel that is closed the next time the partition gets
 // records, and what gives the subscription up when the caller is done
 // waiting. Until then, every caller gets the same channel.
-func (n *notifier) wait(ref store.PartitionRef) (<-chan struct{}, func()) {
+func (n *notifier) wait(ref domain.PartitionRef) (<-chan struct{}, func()) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	sub, ok := n.open[ref]
@@ -51,7 +51,7 @@ func (n *notifier) wait(ref store.PartitionRef) (<-chan struct{}, func()) {
 
 // release gives up a subscription. The last reader to do so takes the
 // channel with it, unless a wake already closed it.
-func (n *notifier) release(ref store.PartitionRef, sub *subscription) {
+func (n *notifier) release(ref domain.PartitionRef, sub *subscription) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	sub.waited--
@@ -61,7 +61,7 @@ func (n *notifier) release(ref store.PartitionRef, sub *subscription) {
 }
 
 // wake closes the channel readers of the partition wait on, if there is one.
-func (n *notifier) wake(ref store.PartitionRef) {
+func (n *notifier) wake(ref domain.PartitionRef) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if sub, ok := n.open[ref]; ok {

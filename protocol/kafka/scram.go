@@ -44,11 +44,33 @@ func scramNameOf(code int8) (string, error) {
 // noCredentials is said when the backend keeps no credentials to administer.
 const noCredentials = "the broker's storage keeps no credentials"
 
+// adminAllowed says whether the request comes from a client allowed to
+// administer the broker. A listener that does not authenticate anyone has no
+// boundary to enforce; one that does lets in only the principals it names as
+// administrators.
+func (s *Server) adminAllowed(r *request) bool {
+	if s.cfg.Auth == nil || !s.cfg.Auth.Enabled() {
+		return true
+	}
+	return slices.Contains(s.cfg.AdminPrincipals, r.Principal())
+}
+
+// notAdmin is the refusal of an administrator's request from a client that
+// is not one.
+func notAdmin() (errorCode, string) {
+	return errClusterAuthorization, "the client is not an administrator of this broker"
+}
+
 // describeUserSCRAMCredentials tells of the SCRAM credentials users have,
 // each with its mechanism and iteration count: for the users named, or for
 // every user with one. A user named without one is told of as not found.
 func (s *Server) describeUserSCRAMCredentials(r *request, q *kmsg.DescribeUserSCRAMCredentialsRequest) (*kmsg.DescribeUserSCRAMCredentialsResponse, error) {
 	resp := kmsg.NewDescribeUserSCRAMCredentialsResponse()
+	if !s.adminAllowed(r) {
+		code, why := notAdmin()
+		resp.ErrorCode, resp.ErrorMessage = int16(code), ptrOf(why)
+		return &resp, nil
+	}
 	creds, ok := s.engine.Principals()
 	if !ok {
 		resp.ErrorCode, resp.ErrorMessage = int16(errUnsupportedVersion), ptrOf(noCredentials)
@@ -120,6 +142,16 @@ func (s *Server) alterUserSCRAMCredentials(r *request, q *kmsg.AlterUserSCRAMCre
 			out.ErrorMessage = &why
 		}
 		resp.Results = append(resp.Results, out)
+	}
+	if !s.adminAllowed(r) {
+		code, why := notAdmin()
+		for _, d := range q.Deletions {
+			answer(d.Name, code, why)
+		}
+		for _, u := range q.Upsertions {
+			answer(u.Name, code, why)
+		}
+		return &resp, nil
 	}
 	creds, ok := s.engine.Principals()
 	if !ok {

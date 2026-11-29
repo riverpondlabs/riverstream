@@ -1,10 +1,8 @@
 package riverstream
 
 import (
-	"context"
 	"crypto/tls"
 	"fmt"
-	"net"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/auth"
@@ -31,6 +29,11 @@ type Listener struct {
 	// Auth has the listener insist on authentication. With none, anyone may
 	// use the broker.
 	Auth *auth.Config
+	// AdminPrincipals are the authenticated users allowed to administer
+	// the broker over its protocol, such as managing SCRAM credentials. With
+	// none, and authentication on, no one may: a client that authenticates
+	// is a client, not an administrator.
+	AdminPrincipals []string
 	// MaxConnections is how many connections may be open at once over the
 	// listener. One over is closed as it comes in. Zero is no limit.
 	MaxConnections int
@@ -65,6 +68,14 @@ func (l Listener) validate() error {
 		// others has a config the broker did not mean to take.
 		return fmt.Errorf("riverstream: listener %q names credentials: the broker's storage holds them", l.Name)
 	}
+	if l.Auth == nil && len(l.AdminPrincipals) > 0 {
+		return fmt.Errorf("riverstream: listener %q names admin principals and does not authenticate anyone", l.Name)
+	}
+	for _, principal := range l.AdminPrincipals {
+		if principal == "" {
+			return fmt.Errorf("riverstream: listener %q names an empty admin principal", l.Name)
+		}
+	}
 	return nil
 }
 
@@ -87,34 +98,4 @@ func (c TLSConfig) tlsConfig() (*tls.Config, error) {
 		// asked for.
 		ClientAuth: tls.NoClientCert,
 	}, nil
-}
-
-// tlsListener serves TLS: every connection it hands over has made its
-// handshake, so that a client which cannot is refused before the protocol
-// reads a byte of it.
-type tlsListener struct {
-	net.Listener
-	cfg     *tls.Config
-	timeout time.Duration
-}
-
-// Accept takes a connection and makes the TLS handshake on it. A handshake
-// that fails or drags on is dropped, and the next connection is waited for:
-// one client that cannot handshake is no reason to stop serving.
-func (l *tlsListener) Accept() (net.Conn, error) {
-	for {
-		conn, err := l.Listener.Accept()
-		if err != nil {
-			return nil, err
-		}
-		tlsConn := tls.Server(conn, l.cfg)
-		_ = conn.SetDeadline(time.Now().Add(l.timeout))
-		if err := tlsConn.HandshakeContext(context.Background()); err != nil {
-			_ = conn.Close()
-			continue
-		}
-		// The protocol sets the deadlines the connection is read under.
-		_ = conn.SetDeadline(time.Time{})
-		return tlsConn, nil
-	}
 }

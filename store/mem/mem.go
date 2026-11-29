@@ -89,9 +89,10 @@ func (b *Backend) Ping(context.Context) error {
 	return b.open()
 }
 
-// Capabilities says that the backend holds principals.
+// Capabilities says that the backend holds principals and says where it
+// keeps its data.
 func (b *Backend) Capabilities() store.Capabilities {
-	return store.Capabilities{Principals: true}
+	return store.Capabilities{Principals: true, Location: true}
 }
 
 // Location says that the data is in memory, on no disk there is room to
@@ -373,6 +374,26 @@ func (b *Backend) Watermarks(_ context.Context, ref store.PartitionRef) (store.W
 	return p.watermarks(), nil
 }
 
+// WatermarksMany returns the watermarks of each partition named.
+func (b *Backend) WatermarksMany(_ context.Context, refs []store.PartitionRef) ([]store.PartitionWatermark, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if err := b.open(); err != nil {
+		return nil, err
+	}
+	out := make([]store.PartitionWatermark, len(refs))
+	for i, ref := range refs {
+		out[i].Ref = ref
+		p, err := b.partition(ref)
+		if err != nil {
+			out[i].Err = err
+			continue
+		}
+		out[i].Watermarks = p.watermarks()
+	}
+	return out, nil
+}
+
 // OffsetForTimestamp returns the first record at or after a timestamp.
 func (b *Backend) OffsetForTimestamp(_ context.Context, ref store.PartitionRef, timestamp int64) (int64, int64, bool, error) {
 	b.mu.RLock()
@@ -512,7 +533,10 @@ func (b *Backend) Replace(_ context.Context, ref store.PartitionRef, from, to in
 			kept = append(kept, batch)
 		}
 	}
-	kept = append(kept, batches...)
+	for _, batch := range batches {
+		// The backend keeps the batch past the call, so it is its own.
+		kept = append(kept, batch.Clone())
+	}
 	slices.SortFunc(kept, func(a, c *record.Batch) int { return cmp.Compare(a.BaseOffset, c.BaseOffset) })
 	p.batches = kept
 	p.size = 0

@@ -3,64 +3,31 @@ package store
 import (
 	"context"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 )
 
-// PartitionRef names one partition of a stream.
-type PartitionRef struct {
-	// Stream is the name of the stream.
-	Stream string
-	// Partition is the partition's number.
-	Partition int32
-}
+// PartitionRef names one partition of a domain.
+type PartitionRef = domain.PartitionRef
 
-// Watermarks bound a partition's log. Offsets are assigned from zero, and
-// each record takes the next one.
-type Watermarks struct {
-	// LogStartOffset is the offset of the lowest record still in the log.
-	LogStartOffset int64
-	// LogEndOffset is the offset the next record will get. No record has
-	// this offset or a higher one.
-	LogEndOffset int64
-	// SizeBytes is the encoded size of the records in the log.
-	SizeBytes int64
-}
+// Watermarks bound a partition's log.
+type Watermarks = domain.Watermarks
 
 // AppendResult reports what Append did.
-type AppendResult struct {
-	// BaseOffset is the offset the first appended record got. For a
-	// duplicate, it is the offset the batch got when it was first appended.
-	BaseOffset int64
-	// LogStartOffset and LogEndOffset bound the log after the append. For
-	// a duplicate, they bound the log as it is.
-	LogStartOffset int64
-	LogEndOffset   int64
-	// Duplicate is set when an idempotent producer sent a batch it had
-	// appended before. Nothing was appended.
-	Duplicate bool
-}
+type AppendResult = domain.AppendResult
 
 // ReadLimit bounds a Read.
-type ReadLimit struct {
-	// MaxBytes is the largest encoded size the batches returned may add
-	// up to.
-	MaxBytes int
-	// MinOneBatch makes Read return the first batch even when that batch
-	// alone is larger than MaxBytes, so that a reader always makes
-	// progress. Without it, no batch is returned in that case.
-	MinOneBatch bool
-}
+type ReadLimit = domain.ReadLimit
 
-// PartitionData is what Read returns: a partition's watermarks and the
-// batches read from it, as of one moment.
-type PartitionData struct {
-	Watermarks
-	// Batches are the batches read, in offset order.
-	Batches []*record.Batch
-}
+// PartitionData is what Read returns.
+type PartitionData = domain.PartitionData
 
-// LogStore holds the records of a stream.
+// PartitionWatermark is one partition's watermarks, or why they cannot be
+// told.
+type PartitionWatermark = domain.PartitionWatermark
+
+// LogStore holds the records of a domain.
 type LogStore interface {
 	// Append appends batches to the partition and assigns their offsets:
 	// the first record of the first batch gets the partition's log end
@@ -92,6 +59,11 @@ type LogStore interface {
 	// Watermarks returns the bounds of the partition's log.
 	Watermarks(ctx context.Context, ref PartitionRef) (Watermarks, error)
 
+	// WatermarksMany returns the bounds of each partition named, in the
+	// order named. A partition that is not there has its error in its
+	// place, and the others are still told of.
+	WatermarksMany(ctx context.Context, refs []PartitionRef) ([]PartitionWatermark, error)
+
 	// OffsetForTimestamp returns the offset and timestamp of the first
 	// record whose timestamp is at or after timestamp, so that every record
 	// before the offset is older than it. found is false when no record is.
@@ -120,6 +92,10 @@ type LogStore interface {
 	// The idempotent producer state of a producer whose latest batch was
 	// replaced is forgotten with it: a batch that no longer exists cannot
 	// be duplicated. Log compaction is what uses Replace.
+	//
+	// A backend that keeps the batches past the call copies them, as
+	// Append does: what the caller does with them afterwards is of no
+	// consequence.
 	Replace(ctx context.Context, ref PartitionRef, from, to int64, batches []*record.Batch) error
 }
 

@@ -264,9 +264,10 @@ func (b *Backend) Ping(ctx context.Context) error {
 	return wrap(b.reads.PingContext(ctx))
 }
 
-// Capabilities says that the backend holds principals.
+// Capabilities says that the backend holds principals and says where it
+// keeps its data.
 func (b *Backend) Capabilities() store.Capabilities {
-	return store.Capabilities{Principals: true}
+	return store.Capabilities{Principals: true, Location: true}
 }
 
 // Close closes the database. A memory database is gone afterwards; a file

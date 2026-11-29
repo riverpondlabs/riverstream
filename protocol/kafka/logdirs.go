@@ -3,6 +3,7 @@ package kafka
 import (
 	stderrors "errors"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 	"github.com/twmb/franz-go/pkg/kmsg"
@@ -39,7 +40,7 @@ func (s *Server) describeLogDirs(r *request, q *kmsg.DescribeLogDirsRequest) (*k
 	// A topic asked for twice is told of once, under the partitions of
 	// both, and a partition asked for twice is told of once.
 	at := map[string]int{}
-	told := map[store.PartitionRef]bool{}
+	told := map[domain.PartitionRef]bool{}
 	for _, t := range asks {
 		stream, err := s.engine.GetStream(r.ctx, t.Topic)
 		if err != nil {
@@ -59,7 +60,7 @@ func (s *Server) describeLogDirs(r *request, q *kmsg.DescribeLogDirsRequest) (*k
 				}
 				return nil, size.Err
 			}
-			ref := store.PartitionRef{Stream: stream.Name, Partition: size.Partition}
+			ref := domain.PartitionRef{Stream: stream.Name, Partition: size.Partition}
 			if told[ref] {
 				continue
 			}

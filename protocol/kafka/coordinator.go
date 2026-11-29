@@ -55,7 +55,7 @@ func (s *Server) joinGroup(r *request, q *kmsg.JoinGroupRequest) (*kmsg.JoinGrou
 		req.Protocols = append(req.Protocols, coordinator.Protocol{Name: p.Name, Metadata: p.Metadata})
 	}
 
-	joined := s.engine.Coordinator().Join(r.ctx, req)
+	joined := s.groups.Join(r.ctx, req)
 	resp := kmsg.NewJoinGroupResponse()
 	resp.MemberID = joined.MemberID
 	if joined.Err != nil {
@@ -90,7 +90,7 @@ func (s *Server) syncGroup(r *request, q *kmsg.SyncGroupRequest) (*kmsg.SyncGrou
 		req.Assignments = append(req.Assignments, coordinator.Assignment{MemberID: a.MemberID, Bytes: a.MemberAssignment})
 	}
 
-	synced := s.engine.Coordinator().Sync(r.ctx, req)
+	synced := s.groups.Sync(r.ctx, req)
 	resp := kmsg.NewSyncGroupResponse()
 	if synced.Err != nil {
 		resp.ErrorCode = int16(codeOf(synced.Err))
@@ -104,7 +104,7 @@ func (s *Server) syncGroup(r *request, q *kmsg.SyncGroupRequest) (*kmsg.SyncGrou
 
 // heartbeat records that a member is still in its group.
 func (s *Server) heartbeat(r *request, q *kmsg.HeartbeatRequest) (*kmsg.HeartbeatResponse, error) {
-	err := s.engine.Coordinator().Heartbeat(r.ctx, coordinator.HeartbeatRequest{
+	err := s.groups.Heartbeat(r.ctx, coordinator.HeartbeatRequest{
 		Group:      q.Group,
 		MemberID:   q.MemberID,
 		InstanceID: textOf(q.InstanceID),
@@ -126,7 +126,7 @@ func (s *Server) leaveGroup(r *request, q *kmsg.LeaveGroupRequest) (*kmsg.LeaveG
 		}
 	}
 
-	left := s.engine.Coordinator().Leave(r.ctx, req)
+	left := s.groups.Leave(r.ctx, req)
 	resp := kmsg.NewLeaveGroupResponse()
 	if q.Version <= 2 {
 		resp.ErrorCode = int16(codeOf(left[0].Err))

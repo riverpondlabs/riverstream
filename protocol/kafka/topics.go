@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/engine"
-	"github.com/riverpondlabs/riverstream/store"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -84,7 +84,7 @@ func (s *Server) creatable(t kmsg.CreateTopicsRequestTopic) (engine.CreateStream
 	}
 	switch {
 	case partitions == -1:
-		partitions = s.engine.Config().DefaultPartitions
+		partitions = s.engine.DefaultPartitions()
 	case partitions <= 0:
 		return none, errInvalidPartitions, fmt.Sprintf("the number of partitions of topic %q is %d, and must be at least 1", t.Topic, partitions)
 	}
@@ -126,10 +126,10 @@ func (s *Server) deleteTopics(r *request, q *kmsg.DeleteTopicsRequest) (*kmsg.De
 			if err := s.engine.DeleteStream(r.ctx, *t.Topic); err != nil {
 				out.ErrorCode = int16(codeOf(err))
 			}
-		case !store.StreamID(t.TopicID).IsZero():
+		case !domain.ID(t.TopicID).IsZero():
 			// A client that knows a stream by its id is answered in
 			// the terms it used.
-			stream, err := s.engine.GetStreamByID(r.ctx, store.StreamID(t.TopicID))
+			stream, err := s.engine.GetStreamByID(r.ctx, domain.ID(t.TopicID))
 			switch {
 			case err != nil:
 				out.ErrorCode = int16(errUnknownTopicID)
@@ -257,7 +257,7 @@ func (s *Server) incrementalAlterConfigs(r *request, q *kmsg.IncrementalAlterCon
 // alterStreamConfig works out the changes a client asks of a stream's config
 // the way Kafka judges them. It returns them as the engine takes them, or
 // the error and what is wrong with them.
-func (s *Server) alterStreamConfig(ctx context.Context, name string, changes []kmsg.IncrementalAlterConfigsRequestResourceConfig) ([]store.ConfigOp, errorCode, string) {
+func (s *Server) alterStreamConfig(ctx context.Context, name string, changes []kmsg.IncrementalAlterConfigsRequestResourceConfig) ([]domain.ConfigOp, errorCode, string) {
 	config, err := s.engine.StreamConfig(ctx, name)
 	if err != nil {
 		return nil, codeOf(err), err.Error()
@@ -306,17 +306,17 @@ func (s *Server) alterStreamConfig(ctx context.Context, name string, changes []k
 	if err := s.engine.ValidateStreamConfig(after); err != nil {
 		return nil, errInvalidConfig, err.Error()
 	}
-	var ops []store.ConfigOp
+	var ops []domain.ConfigOp
 	for _, key := range slices.Sorted(maps.Keys(config)) {
 		if value, kept := after[key]; !kept {
-			ops = append(ops, store.ConfigOp{Name: key, Op: store.ConfigDelete})
+			ops = append(ops, domain.ConfigOp{Name: key, Op: domain.ConfigDelete})
 		} else if value != config[key] {
-			ops = append(ops, store.ConfigOp{Name: key, Op: store.ConfigSet, Value: value})
+			ops = append(ops, domain.ConfigOp{Name: key, Op: domain.ConfigSet, Value: value})
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(after)) {
 		if _, had := config[key]; !had {
-			ops = append(ops, store.ConfigOp{Name: key, Op: store.ConfigSet, Value: after[key]})
+			ops = append(ops, domain.ConfigOp{Name: key, Op: domain.ConfigSet, Value: after[key]})
 		}
 	}
 	return ops, errNone, ""
@@ -420,12 +420,12 @@ func (defs configDefs) isList(name string) bool {
 // brokerConfigs are the broker's own settings, as the protocol gives them
 // out: the ones clients ask after, at the values this broker runs.
 func (s *Server) brokerConfigs() configDefs {
-	limits := s.engine.Coordinator().Config()
+	limits := s.groups.Config()
 	return configDefs{
-		{name: "num.partitions", kind: kmsg.ConfigTypeInt, def: strconv.FormatInt(int64(s.engine.Config().DefaultPartitions), 10), doc: "The default number of log partitions per topic."},
+		{name: "num.partitions", kind: kmsg.ConfigTypeInt, def: strconv.FormatInt(int64(s.engine.DefaultPartitions()), 10), doc: "The default number of log partitions per topic."},
 		{name: "default.replication.factor", kind: kmsg.ConfigTypeShort, def: "1", doc: "The default replication factor for automatically created topics."},
-		{name: "auto.create.topics.enable", kind: kmsg.ConfigTypeBoolean, def: strconv.FormatBool(s.engine.Config().AutoCreateStreams), doc: "Enable auto creation of topic on the server."},
-		{name: "message.max.bytes", kind: kmsg.ConfigTypeInt, def: strconv.FormatInt(int64(s.engine.Config().MaxMessageBytes), 10), doc: "The largest record batch size allowed by Kafka."},
+		{name: "auto.create.topics.enable", kind: kmsg.ConfigTypeBoolean, def: strconv.FormatBool(s.engine.AutoCreateStreams()), doc: "Enable auto creation of topic on the server."},
+		{name: "message.max.bytes", kind: kmsg.ConfigTypeInt, def: strconv.FormatInt(int64(s.engine.MaxMessageBytes()), 10), doc: "The largest record batch size allowed by Kafka."},
 		{name: "log.message.timestamp.type", kind: kmsg.ConfigTypeString, def: "CreateTime", doc: "Define whether the timestamp in the message is message create time or log append time."},
 		{name: "log.retention.ms", kind: kmsg.ConfigTypeLong, def: "604800000", doc: docRetentionMS},
 		{name: "log.retention.bytes", kind: kmsg.ConfigTypeLong, def: "-1", doc: "The maximum size of the log before deleting old segments."},

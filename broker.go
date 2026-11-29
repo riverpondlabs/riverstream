@@ -2,6 +2,7 @@ package riverstream
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/riverpondlabs/riverstream/auth"
 	"github.com/riverpondlabs/riverstream/engine"
 	"github.com/riverpondlabs/riverstream/internal/metrics"
 	"github.com/riverpondlabs/riverstream/protocol"
@@ -46,6 +46,10 @@ type Broker struct {
 	// stops, by the context Run was given or by Close.
 	serveCtx context.Context
 	stop     context.CancelFunc
+	// serveErr carries the first failure of a listener or of the
+	// operations endpoint to Run, which returns it rather than an
+	// unexplained stop.
+	serveErr chan error
 	// mu guards the launching of the servers, so that a stop never finds
 	// them half launched.
 	mu      sync.Mutex
@@ -63,6 +67,9 @@ type boundListener struct {
 	cfg    Listener
 	net    net.Listener
 	server protocol.Server
+	// tls is the TLS configuration the connections are wrapped in before
+	// the protocol reads one of them, or nil for a plain listener.
+	tls *tls.Config
 	// addr is where a client on this machine reaches the listener.
 	addr string
 }
@@ -87,6 +94,7 @@ func New(cfg Config) (*Broker, error) {
 		logger:   cfg.Logger,
 		serveCtx: ctx,
 		stop:     cancel,
+		serveErr: make(chan error, 1),
 	}
 	// Whatever is made from here on is released if the rest cannot be.
 	failed := true
@@ -110,7 +118,7 @@ func New(cfg Config) (*Broker, error) {
 
 	// Everything that could not be served is refused before anything is
 	// bound.
-	principals := backend.Capabilities().Principals
+	principals := store.CapabilitiesOf(backend).Principals
 	for _, l := range cfg.Listeners {
 		if l.Auth != nil && !principals {
 			return nil, fmt.Errorf("riverstream: listener %q authenticates, and the storage at %s keeps no credentials", l.Name, cfg.Storage.URL)
@@ -129,7 +137,18 @@ func New(cfg Config) (*Broker, error) {
 			return nil, fmt.Errorf("riverstream: the operations endpoint at %s: %w", cfg.Admin.Addr, err)
 		}
 		b.admin = l
-		b.http = &http.Server{Handler: b.adminHandler(), ReadHeaderTimeout: 10 * time.Second}
+		b.http = &http.Server{
+			Handler:           b.adminHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+		}
+		// An operations endpoint that is not on the loopback and
+		// needs no token is open to whoever can reach it.
+		if cfg.Admin.Token == "" && !loopbackAddr(cfg.Admin.Addr) {
+			b.logger.Warn("the operations endpoint is reachable from another host and asks for no token", "addr", cfg.Admin.Addr)
+		}
 	}
 	failed = false
 	return b, nil
@@ -151,51 +170,48 @@ func (b *Broker) bind(l Listener) (*boundListener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("riverstream: listener %q at %s: %w", l.Name, l.Addr, err)
 	}
-	bound := &boundListener{cfg: l, net: netListener, addr: reachableAddr(l, netListener.Addr())}
-	server, err := b.kafkaServer(l, &netListener)
+	server, tlsCfg, err := b.protocolServer(l)
 	if err != nil {
 		_ = netListener.Close()
 		return nil, err
 	}
-	bound.server, bound.net = server, netListener
-	return bound, nil
+	return &boundListener{cfg: l, net: netListener, server: server, tls: tlsCfg, addr: reachableAddr(l, netListener.Addr())}, nil
 }
 
-// kafkaServer is the Kafka protocol as served on the listener, which it may
-// have served over TLS: the listener is wrapped in place when so.
-func (b *Broker) kafkaServer(l Listener, netListener *net.Listener) (protocol.Server, error) {
-	cfg := b.cfg.Kafka
-	cfg.NodeID, cfg.ClusterID = b.cfg.NodeID, b.clusterID
+// protocolServer is the protocol the listener speaks, as served on it. The
+// TLS configuration is the listener's, applied to each connection before the
+// protocol reads one of it.
+func (b *Broker) protocolServer(l Listener) (protocol.Server, *tls.Config, error) {
+	factory, ok := b.cfg.protocolFactory(l.Protocol)
+	if !ok {
+		return nil, nil, fmt.Errorf("riverstream: listener %q speaks %q, which no protocol serves", l.Name, l.Protocol)
+	}
 	// A caller that keeps count of its own is told; with none, the broker
 	// counts for its operations endpoint.
 	observer := protocol.Observer(b.metrics)
 	if b.cfg.Observer != nil {
 		observer = b.cfg.Observer
 	}
-	cfg.AdvertisedListener, cfg.Observer, cfg.Logger = l.Advertised, observer, b.logger
-	if l.Auth != nil {
-		// The credentials are the storage's, which keeps them.
-		authCfg := *l.Auth
-		authCfg.Credentials, _ = store.AsPrincipalStore(b.store)
-		authenticator, err := auth.New(authCfg)
-		if err != nil {
-			return nil, fmt.Errorf("riverstream: listener %q: %w", l.Name, err)
-		}
-		cfg.Auth = authenticator
-	}
-	server, err := kafka.New(cfg, b.engine)
+	server, err := factory(ProtocolDeps{
+		Listener:  l,
+		NodeID:    b.cfg.nodeID(),
+		ClusterID: b.clusterID,
+		Engine:    b.engine,
+		Store:     b.store,
+		Logger:    b.logger,
+		Observer:  observer,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("riverstream: listener %q: %w", l.Name, err)
+		return nil, nil, err
 	}
+	var tlsCfg *tls.Config
 	if l.TLS != nil {
-		tlsCfg, err := l.TLS.tlsConfig()
+		tlsCfg, err = l.TLS.tlsConfig()
 		if err != nil {
-			return nil, fmt.Errorf("riverstream: listener %q: %w", l.Name, err)
+			return nil, nil, fmt.Errorf("riverstream: listener %q: %w", l.Name, err)
 		}
-		// The handshake may take as long as the protocol lets a frame.
-		*netListener = &tlsListener{Listener: *netListener, cfg: tlsCfg, timeout: server.Config().Timeout}
 	}
-	return server, nil
+	return server, tlsCfg, nil
 }
 
 // reachableAddr is where a client on this machine reaches the listener:
@@ -294,16 +310,63 @@ func (b *Broker) Run(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 	case <-b.serveCtx.Done():
+	case err := <-b.serveErr:
+		b.stopServing()
+		b.serving.Wait()
+		return err
 	}
 	b.stopServing()
 	b.serving.Wait()
-	return nil
+	select {
+	case err := <-b.serveErr:
+		return err
+	default:
+		return nil
+	}
+}
+
+// reportServeErr keeps the first failure of a server and stops the rest, so
+// that Run can return it rather than an unexplained stop.
+func (b *Broker) reportServeErr(err error) {
+	select {
+	case b.serveErr <- err:
+	default:
+	}
+	b.stopServing()
 }
 
 // serveListener serves a listener until it is stopped.
 func (b *Broker) serveListener(l *boundListener) {
 	defer b.serving.Done()
-	cfg := protocol.ServeConfig{MaxConnections: l.cfg.MaxConnections, DrainFor: l.cfg.DrainFor}
+	cfg := protocol.ServeConfig{
+		MaxConnections: l.cfg.MaxConnections,
+		DrainFor:       l.cfg.DrainFor,
+		Cut:            b.engine.Close,
+		OnPanic: func(recovered any) {
+			b.logger.Error("a connection panicked, and was closed", "listener", l.cfg.Name, "panic", recovered)
+		},
+	}
+	if l.tls != nil {
+		// The handshake is the connection's own: one client that
+		// cannot make it holds up no other, and the protocol reads
+		// nothing until it is made.
+		timeout := b.cfg.Kafka.Timeout
+		if configured, ok := l.server.(interface{ Config() kafka.Config }); ok {
+			timeout = configured.Config().Timeout
+		}
+		if timeout <= 0 {
+			timeout = 30 * time.Second
+		}
+		cfg.Prepare = func(ctx context.Context, conn net.Conn) (net.Conn, error) {
+			tlsConn := tls.Server(conn, l.tls)
+			_ = conn.SetDeadline(time.Now().Add(timeout))
+			if err := tlsConn.HandshakeContext(ctx); err != nil {
+				return nil, err
+			}
+			_ = conn.SetDeadline(time.Time{})
+			return tlsConn, nil
+		}
+	}
 	err := protocol.Serve(b.serveCtx, l.net, l.server, cfg)
 	switch {
 	case err == nil:
@@ -312,7 +375,7 @@ func (b *Broker) serveListener(l *boundListener) {
 		b.logger.Debug("listener stopped with the broker", "listener", l.cfg.Name, "err", err)
 	default:
 		b.logger.Error("a listener stopped serving, and the broker with it", "listener", l.cfg.Name, "err", err)
-		b.stopServing()
+		b.reportServeErr(fmt.Errorf("riverstream: listener %q: %w", l.cfg.Name, err))
 	}
 }
 
@@ -321,7 +384,7 @@ func (b *Broker) serveAdmin() {
 	defer b.serving.Done()
 	if err := b.http.Serve(b.admin); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		b.logger.Error("the operations endpoint stopped serving, and the broker with it", "err", err)
-		b.stopServing()
+		b.reportServeErr(fmt.Errorf("riverstream: the operations endpoint: %w", err))
 	}
 }
 

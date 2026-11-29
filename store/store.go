@@ -30,6 +30,17 @@ type Store interface {
 type Capabilities struct {
 	// Principals is set when the backend implements PrincipalStore.
 	Principals bool
+	// Location is set when the backend implements LocationStore.
+	Location bool
+}
+
+// CapabilitiesOf reports the optional interfaces a backend implements. A
+// backend's own Capabilities method must say the same; storetest holds it to
+// that, so the two cannot drift apart in silence.
+func CapabilitiesOf(s Store) Capabilities {
+	_, principals := s.(PrincipalStore)
+	_, location := s.(LocationStore)
+	return Capabilities{Principals: principals, Location: location}
 }
 
 // Optional interfaces that a backend may implement in addition to Store. The

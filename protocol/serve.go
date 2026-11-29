@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"time"
@@ -19,6 +20,22 @@ type ServeConfig struct {
 	// passed has its connection closed, which ends the waiting. The default
 	// is 5 seconds.
 	DrainFor time.Duration
+	// Prepare is called for every admitted connection before the server
+	// speaks its protocol on it, in the connection's own goroutine. It may
+	// wrap the connection, as TLS does, and must not block other
+	// connections. A failure closes the connection and serves nothing on
+	// it. The context ends when the broker shuts down.
+	Prepare func(ctx context.Context, conn net.Conn) (net.Conn, error)
+	// Cut is called once, after DrainFor has passed and before the
+	// connections are closed. It is the shutdown's last chance to end work
+	// a server holds that does not touch its connection, such as a long
+	// fetch waiting on a store. It must be safe to call on a broker that
+	// already stopped.
+	Cut func()
+	// OnPanic is told of a panic in a connection's serving, which would
+	// otherwise end the process. The connection is closed and the broker
+	// goes on. With none, the panic is recovered and nothing is told.
+	OnPanic func(recovered any)
 }
 
 // defaultDrainFor is how long a shutdown waits for the requests in hand
@@ -53,6 +70,12 @@ func Serve(ctx context.Context, l net.Listener, s Server, cfg ServeConfig) error
 	// go. returned is closed when Serve returns, which is the shutdown's
 	// cue to give up when the listener was closed under Serve instead.
 	served, returned, shutdown := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var cutOnce sync.Once
+	cut := func() {
+		if cfg.Cut != nil {
+			cutOnce.Do(cfg.Cut)
+		}
+	}
 	defer close(returned)
 	go func() {
 		defer close(shutdown)
@@ -69,14 +92,16 @@ func Serve(ctx context.Context, l net.Listener, s Server, cfg ServeConfig) error
 		select {
 		case <-served:
 		case <-time.After(cfg.DrainFor):
-			// What is still in hand is cut short.
+			// What is still in hand is cut short: first the work that
+			// does not touch its connection, then the connection.
+			cut()
 			conns.closeAll()
 			<-served
 		}
 	}()
 
 	for {
-		conn, err := l.Accept()
+		conn, err := accept(ctx, l)
 		if err != nil {
 			// The listener is closed, and no more will come: what
 			// was taken is let go as it is done with.
@@ -90,6 +115,7 @@ func Serve(ctx context.Context, l net.Listener, s Server, cfg ServeConfig) error
 				return nil
 			}
 			// It was closed under Serve.
+			cut()
 			conns.poke()
 			conns.closeAll()
 			<-served
@@ -100,11 +126,57 @@ func Serve(ctx context.Context, l net.Listener, s Server, cfg ServeConfig) error
 			continue
 		}
 		serving.Add(1)
-		go func() {
+		go func(raw net.Conn) {
 			defer serving.Done()
-			defer conns.release(conn)
-			s.Handle(ctx, conn)
-		}()
+			defer conns.release(raw)
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					if cfg.OnPanic != nil {
+						cfg.OnPanic(recovered)
+					}
+					_ = raw.Close()
+				}
+			}()
+			served := raw
+			if cfg.Prepare != nil {
+				prepared, err := cfg.Prepare(ctx, raw)
+				if err != nil {
+					_ = raw.Close()
+					return
+				}
+				if prepared == nil {
+					_ = raw.Close()
+					return
+				}
+				served = prepared
+			}
+			s.Handle(ctx, served)
+		}(conn)
+	}
+}
+
+// accept takes a connection, retrying a failure that may pass. A listener
+// that is closed ends the loop at once; a resource failure such as a
+// momentary shortage of file descriptors is given a few chances rather than
+// taking the broker down with it.
+func accept(ctx context.Context, l net.Listener) (net.Conn, error) {
+	delay := 5 * time.Millisecond
+	for attempt := 0; ; attempt++ {
+		conn, err := l.Accept()
+		if err == nil {
+			return conn, nil
+		}
+		if errors.Is(err, net.ErrClosed) || ctx.Err() != nil || attempt == 4 {
+			return nil, err
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, err
+		}
+		delay = min(delay*2, time.Second)
 	}
 }
 

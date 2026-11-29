@@ -98,6 +98,10 @@ func (c *Coordinator) Join(ctx context.Context, req JoinRequest) JoinResult {
 	switch {
 	case req.SessionTimeout < c.cfg.MinSessionTimeout || req.SessionTimeout > c.cfg.MaxSessionTimeout:
 		return JoinResult{Err: errors.New(errors.InvalidSessionTimeout, "%s, and it must be between %s and %s", req.SessionTimeout, c.cfg.MinSessionTimeout, c.cfg.MaxSessionTimeout)}
+	case req.RebalanceTimeout <= 0 || req.RebalanceTimeout > c.cfg.MaxRebalanceTimeout:
+		// A rebalance timeout is the client's to ask for, but not to make
+		// the broker wait on for days: it is cut to the broker's bound.
+		req.RebalanceTimeout = c.cfg.MaxRebalanceTimeout
 	case len(req.Protocols) == 0:
 		return JoinResult{Err: errors.New(errors.InvalidArgument, "the member brings no protocol")}
 	case g.st.ProtocolType != "" && g.st.ProtocolType != req.ProtocolType:

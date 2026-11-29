@@ -73,6 +73,9 @@ type Coordinator struct {
 	// "168h" or "30m". A negative one, such as "-1s", keeps every empty
 	// group.
 	EmptyGroupTTL *time.Duration `yaml:"empty_group_ttl"`
+	// MaxRebalanceTimeout bounds how long a rebalance may take, however
+	// long a member asks for.
+	MaxRebalanceTimeout *time.Duration `yaml:"max_rebalance_timeout"`
 }
 
 // Listener is where clients reach the broker.
@@ -91,6 +94,10 @@ type Listener struct {
 	TLS *TLS `yaml:"tls"`
 	// Auth has the listener insist on authentication.
 	Auth *Auth `yaml:"auth"`
+	// AdminPrincipals are the authenticated users allowed to administer
+	// the broker over the protocol, such as managing SCRAM credentials.
+	// With authentication on and none named, no client may.
+	AdminPrincipals []string `yaml:"admin_principals"`
 	// MaxConnections is how many connections may be open at once. Zero
 	// is no limit.
 	MaxConnections int `yaml:"max_connections"`
@@ -115,6 +122,9 @@ type Auth struct {
 type Admin struct {
 	// Addr is the "host:port" bound. Empty has no endpoint.
 	Addr string `yaml:"addr"`
+	// Token is required of every request when set, as a bearer token or
+	// X-Admin-Token. Empty leaves the endpoint open.
+	Token string `yaml:"token"`
 }
 
 // Log says what is logged.
@@ -142,6 +152,8 @@ type Flags struct {
 	Addr string
 	// AdminAddr is -admin-addr, RIVERSTREAM_ADMIN_ADDR.
 	AdminAddr string
+	// AdminToken is -admin-token, RIVERSTREAM_ADMIN_TOKEN.
+	AdminToken string
 	// ClusterID is -cluster-id, RIVERSTREAM_CLUSTER_ID.
 	ClusterID string
 	// LogLevel is -log-level, RIVERSTREAM_LOG_LEVEL.
@@ -150,12 +162,13 @@ type Flags struct {
 
 // The environment variables that say what the flags do.
 const (
-	EnvConfig    = "RIVERSTREAM_CONFIG"
-	EnvStorage   = "RIVERSTREAM_STORAGE"
-	EnvAddr      = "RIVERSTREAM_ADDR"
-	EnvAdminAddr = "RIVERSTREAM_ADMIN_ADDR"
-	EnvClusterID = "RIVERSTREAM_CLUSTER_ID"
-	EnvLogLevel  = "RIVERSTREAM_LOG_LEVEL"
+	EnvConfig     = "RIVERSTREAM_CONFIG"
+	EnvStorage    = "RIVERSTREAM_STORAGE"
+	EnvAddr       = "RIVERSTREAM_ADDR"
+	EnvAdminAddr  = "RIVERSTREAM_ADMIN_ADDR"
+	EnvAdminToken = "RIVERSTREAM_ADMIN_TOKEN"
+	EnvClusterID  = "RIVERSTREAM_CLUSTER_ID"
+	EnvLogLevel   = "RIVERSTREAM_LOG_LEVEL"
 )
 
 // DefaultPath is the file read when none is named, when it is there.
@@ -196,13 +209,17 @@ func Load(flags Flags, getenv func(string) (string, bool)) (*Loaded, error) {
 	}{
 		{flags.Storage, EnvStorage, func(f *File, v string) { f.Storage.URL = v }},
 		{flags.Addr, EnvAddr, func(f *File, v string) {
-			// The address is of the listener there is when the
-			// file names none.
+			// The address is of the first listener, which is made
+			// when the file names none: a command line address is
+			// the last word like every other override.
 			if len(f.Listeners) == 0 {
 				f.Listeners = defaultListeners(v)
+			} else {
+				f.Listeners[0].Addr = v
 			}
 		}},
 		{flags.AdminAddr, EnvAdminAddr, func(f *File, v string) { f.Admin.Addr = v }},
+		{flags.AdminToken, EnvAdminToken, func(f *File, v string) { f.Admin.Token = v }},
 		{flags.ClusterID, EnvClusterID, func(f *File, v string) { f.ClusterID = v }},
 		{flags.LogLevel, EnvLogLevel, func(f *File, v string) { f.Log.Level = v }},
 	} {
@@ -253,7 +270,7 @@ func defaultListeners(addr string) []Listener {
 	if addr == "" {
 		addr = "127.0.0.1:9092"
 	}
-	return []Listener{{Name: kafka.Name, Protocol: kafka.Name, Addr: addr}}
+	return []Listener{{Name: kafka.Name, Protocol: kafka.Name, Addr: addr, MaxConnections: 1000}}
 }
 
 // Broker is the broker's configuration: what the file, the environment and
@@ -265,7 +282,7 @@ func (l *Loaded) Broker() (riverstream.Config, error) {
 	cfg.Storage.URL = f.Storage.URL
 	cfg.ClusterID = f.ClusterID
 	if f.NodeID != nil {
-		cfg.NodeID = *f.NodeID
+		cfg.NodeID = f.NodeID
 	}
 	if f.Engine.DefaultPartitions != nil {
 		cfg.Engine.DefaultPartitions = *f.Engine.DefaultPartitions
@@ -279,14 +296,18 @@ func (l *Loaded) Broker() (riverstream.Config, error) {
 	if f.Engine.Coordinator.EmptyGroupTTL != nil {
 		cfg.Engine.Coordinator.EmptyGroupTTL = *f.Engine.Coordinator.EmptyGroupTTL
 	}
+	if f.Engine.Coordinator.MaxRebalanceTimeout != nil {
+		cfg.Engine.Coordinator.MaxRebalanceTimeout = *f.Engine.Coordinator.MaxRebalanceTimeout
+	}
 	cfg.Listeners = nil
 	for _, in := range f.Listeners {
 		out := riverstream.Listener{
-			Name:           in.Name,
-			Protocol:       in.Protocol,
-			Addr:           in.Addr,
-			Advertised:     in.Advertised,
-			MaxConnections: in.MaxConnections,
+			Name:            in.Name,
+			Protocol:        in.Protocol,
+			Addr:            in.Addr,
+			Advertised:      in.Advertised,
+			AdminPrincipals: in.AdminPrincipals,
+			MaxConnections:  in.MaxConnections,
 		}
 		if in.TLS != nil {
 			out.TLS = &riverstream.TLSConfig{CertFile: in.TLS.Cert, KeyFile: in.TLS.Key}
@@ -297,12 +318,10 @@ func (l *Loaded) Broker() (riverstream.Config, error) {
 		cfg.Listeners = append(cfg.Listeners, out)
 	}
 	cfg.Admin.Addr = f.Admin.Addr
-	level, err := l.Level()
-	if err != nil {
+	cfg.Admin.Token = f.Admin.Token
+	if _, err := l.Level(); err != nil {
 		return cfg, err
 	}
-	// A caller that has no writer of its own has the logs on stderr.
-	cfg.Logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	return cfg, nil
 }
 

@@ -13,7 +13,10 @@ import (
 func testPrincipals(t *testing.T, open func(*testing.T) store.Store) {
 	ctx := context.Background()
 	s := open(t)
-	if !s.Capabilities().Principals {
+	if got, want := s.Capabilities(), store.CapabilitiesOf(s); got != want {
+		t.Fatalf("Capabilities = %+v, but the interfaces say %+v", got, want)
+	}
+	if !store.CapabilitiesOf(s).Principals {
 		t.Skip("the backend does not hold principals")
 	}
 	principals, ok := store.AsPrincipalStore(s)

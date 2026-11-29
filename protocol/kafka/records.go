@@ -1,8 +1,8 @@
 package kafka
 
 import (
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/engine"
-	"github.com/riverpondlabs/riverstream/store"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -77,6 +77,6 @@ func (s *Server) initProducerID(r *request, q *kmsg.InitProducerIDRequest) (*kms
 }
 
 // refOf is a partition of a topic, as the engine names it.
-func refOf(topic string, partition int32) store.PartitionRef {
-	return store.PartitionRef{Stream: topic, Partition: partition}
+func refOf(topic string, partition int32) domain.PartitionRef {
+	return domain.PartitionRef{Stream: topic, Partition: partition}
 }

@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/record"
-	"github.com/riverpondlabs/riverstream/store"
 )
 
 // compactBatchRecords is how many surviving records a compaction puts in one
@@ -63,7 +63,7 @@ func (e *Engine) SweepRetention(ctx context.Context) error {
 			continue
 		}
 		for p := int32(0); p < stream.Partitions; p++ {
-			ref := store.PartitionRef{Stream: stream.Name, Partition: p}
+			ref := domain.PartitionRef{Stream: stream.Name, Partition: p}
 			if err := e.cleanPartition(ctx, ref, s, now); err != nil && ctx.Err() == nil {
 				e.log.Warn("could not clean a partition", "stream", stream.Name, "partition", p, "err", err)
 			}
@@ -73,7 +73,7 @@ func (e *Engine) SweepRetention(ctx context.Context) error {
 }
 
 // cleanPartition applies a stream's retention to one of its partitions.
-func (e *Engine) cleanPartition(ctx context.Context, ref store.PartitionRef, s streamSettings, now time.Time) error {
+func (e *Engine) cleanPartition(ctx context.Context, ref domain.PartitionRef, s streamSettings, now time.Time) error {
 	if s.delete {
 		if s.retention >= 0 {
 			if err := e.expireByTime(ctx, ref, s.retention, now); err != nil {
@@ -93,7 +93,7 @@ func (e *Engine) cleanPartition(ctx context.Context, ref store.PartitionRef, s s
 }
 
 // expireByTime removes the records that are older than the retention.
-func (e *Engine) expireByTime(ctx context.Context, ref store.PartitionRef, retention time.Duration, now time.Time) error {
+func (e *Engine) expireByTime(ctx context.Context, ref domain.PartitionRef, retention time.Duration, now time.Time) error {
 	w, err := e.store.Watermarks(ctx, ref)
 	if err != nil || w.LogEndOffset == w.LogStartOffset {
 		return err
@@ -118,7 +118,7 @@ func (e *Engine) expireByTime(ctx context.Context, ref store.PartitionRef, reten
 // expireBySize removes the oldest records until what is left fits in the
 // size. The log is read a window at a time, so that a large partition is
 // not held in memory at once to find where its tail begins.
-func (e *Engine) expireBySize(ctx context.Context, ref store.PartitionRef, limit int64) error {
+func (e *Engine) expireBySize(ctx context.Context, ref domain.PartitionRef, limit int64) error {
 	w, err := e.store.Watermarks(ctx, ref)
 	if err != nil || w.SizeBytes <= limit || w.LogEndOffset == w.LogStartOffset {
 		return err
@@ -130,7 +130,7 @@ func (e *Engine) expireBySize(ctx context.Context, ref store.PartitionRef, limit
 	var starts []int64
 	var sizes []int64
 	for offset := w.LogStartOffset; offset < w.LogEndOffset; {
-		data, readErr := e.store.Read(ctx, ref, offset, store.ReadLimit{MaxBytes: compactReadBytes, MinOneBatch: true})
+		data, readErr := e.store.Read(ctx, ref, offset, domain.ReadLimit{MaxBytes: compactReadBytes, MinOneBatch: true})
 		if readErr != nil {
 			return readErr
 		}
@@ -168,7 +168,7 @@ func (e *Engine) expireBySize(ctx context.Context, ref store.PartitionRef, limit
 // once. The first pass finds where each key's latest record is; the second
 // rewrites each batch that has a record to drop. What the passes hold is the
 // keys of the partition, which is what the answer needs, and not its values.
-func (e *Engine) compact(ctx context.Context, ref store.PartitionRef) error {
+func (e *Engine) compact(ctx context.Context, ref domain.PartitionRef) error {
 	w, err := e.store.Watermarks(ctx, ref)
 	if err != nil {
 		return err
@@ -198,7 +198,7 @@ func (e *Engine) compact(ctx context.Context, ref store.PartitionRef) error {
 	// ones. A window where every record survives is left as it is.
 	offset := w.LogStartOffset
 	for offset < active {
-		data, err := e.store.Read(ctx, ref, offset, store.ReadLimit{MaxBytes: compactReadBytes, MinOneBatch: true})
+		data, err := e.store.Read(ctx, ref, offset, domain.ReadLimit{MaxBytes: compactReadBytes, MinOneBatch: true})
 		if err != nil {
 			return err
 		}
@@ -263,11 +263,11 @@ func (e *Engine) surviving(b *record.Batch, latest map[string]int64) ([]record.R
 
 // latestKeys reads the log a window at a time and returns, for every key,
 // the offset of its latest record, and where the active batch starts.
-func (e *Engine) latestKeys(ctx context.Context, ref store.PartitionRef, w store.Watermarks) (map[string]int64, int64, error) {
+func (e *Engine) latestKeys(ctx context.Context, ref domain.PartitionRef, w domain.Watermarks) (map[string]int64, int64, error) {
 	latest := make(map[string]int64)
 	active := w.LogEndOffset
 	for offset := w.LogStartOffset; offset < w.LogEndOffset; {
-		data, err := e.store.Read(ctx, ref, offset, store.ReadLimit{MaxBytes: compactReadBytes, MinOneBatch: true})
+		data, err := e.store.Read(ctx, ref, offset, domain.ReadLimit{MaxBytes: compactReadBytes, MinOneBatch: true})
 		if err != nil {
 			return nil, 0, err
 		}

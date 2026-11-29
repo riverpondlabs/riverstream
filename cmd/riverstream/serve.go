@@ -22,6 +22,7 @@ func serveRun(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	fs.StringVar(&flags.Storage, "storage", "", "the storage URL; RIVERSTREAM_STORAGE, or "+config.DefaultFile().Storage.URL)
 	fs.StringVar(&flags.Addr, "addr", "", "where the Kafka listener binds, when the file names none; RIVERSTREAM_ADDR")
 	fs.StringVar(&flags.AdminAddr, "admin-addr", "", "where the operations endpoint binds; RIVERSTREAM_ADMIN_ADDR")
+	fs.StringVar(&flags.AdminToken, "admin-token", "", "the token the operations endpoint requires; RIVERSTREAM_ADMIN_TOKEN")
 	fs.StringVar(&flags.ClusterID, "cluster-id", "", "the cluster's id; RIVERSTREAM_CLUSTER_ID, or the storage's own")
 	fs.StringVar(&flags.LogLevel, "log-level", "", "debug, info, warn or error; RIVERSTREAM_LOG_LEVEL, or info")
 	positional, err := parse(fs, args)

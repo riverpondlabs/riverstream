@@ -50,6 +50,10 @@ type Config struct {
 	// Auth authenticates the connections. With none, anyone may use the
 	// broker.
 	Auth auth.Authenticator
+	// AdminPrincipals are the authenticated users allowed to administer
+	// the broker over the protocol. With authentication off, everyone is;
+	// with it on and none named, no one is.
+	AdminPrincipals []string
 	// Observer is told of the connections the server takes and of the
 	// requests it answers. With none, nothing is told.
 	Observer Observer

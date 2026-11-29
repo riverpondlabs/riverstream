@@ -332,8 +332,11 @@ func TestNewRefusesWhatItCannotServe(t *testing.T) {
 	}
 	defer taken.Close()
 	cases := map[string]func(cfg *riverstream.Config){
-		"an unknown storage":        func(cfg *riverstream.Config) { cfg.Storage.URL = "redis://localhost" },
-		"a negative node id":        func(cfg *riverstream.Config) { cfg.NodeID = -1 },
+		"an unknown storage": func(cfg *riverstream.Config) { cfg.Storage.URL = "redis://localhost" },
+		"a negative node id": func(cfg *riverstream.Config) {
+			id := int32(-1)
+			cfg.NodeID = &id
+		},
 		"an unknown protocol":       func(cfg *riverstream.Config) { cfg.Listeners[0].Protocol = "amqp" },
 		"no address":                func(cfg *riverstream.Config) { cfg.Listeners[0].Addr = "" },
 		"an address there is not":   func(cfg *riverstream.Config) { cfg.Listeners[0].Addr = "300.300.300.300:9092" },
@@ -600,5 +603,78 @@ func TestBrokerAuthenticatesEveryMechanism(t *testing.T) {
 	c = dial(t, b.KafkaAddr(), nil)
 	if err := c.Authenticate(ctx, kafkaclient.Credentials{Mechanism: "X509", User: "alice", Password: "x"}); err == nil {
 		t.Error("a mechanism the client does not speak was taken")
+	}
+}
+
+// A long fetch is let go when the broker closes, rather than holding the
+// shutdown for the client's whole wait.
+func TestCloseCutsALongFetch(t *testing.T) {
+	b := newBroker(t, func(cfg *riverstream.Config) { cfg.Listeners[0].DrainFor = time.Second })
+	served(t, b, nil)
+	c := dial(t, b.KafkaAddr(), nil)
+	ctx := context.Background()
+	if resp := ask[*kmsg.CreateTopicsResponse](ctx, t, c, &kmsg.CreateTopicsRequest{Topics: []kmsg.CreateTopicsRequestTopic{{Topic: "waiting", NumPartitions: 1, ReplicationFactor: 1}}}); resp.Topics[0].ErrorCode != 0 {
+		t.Fatalf("CreateTopics: error %d", resp.Topics[0].ErrorCode)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = c.Request(context.Background(), &kmsg.FetchRequest{
+			Version:       12,
+			ReplicaID:     -1,
+			MaxWaitMillis: 300000,
+			MinBytes:      1,
+			Topics:        []kmsg.FetchRequestTopic{{Topic: "waiting", Partitions: []kmsg.FetchRequestTopicPartition{{Partition: 0, FetchOffset: 0}}}},
+		})
+	}()
+	// Let the fetch reach the engine's wait before closing.
+	time.Sleep(100 * time.Millisecond)
+	started := time.Now()
+	if err := b.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Errorf("Close took %s with a five-minute fetch in hand", elapsed)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("the fetch did not return after Close")
+	}
+}
+
+// The operations endpoint takes its token, and asks for it when it is set.
+func TestAdminToken(t *testing.T) {
+	b := newBroker(t, func(cfg *riverstream.Config) { cfg.Admin.Token = "s3cret" })
+	served(t, b, nil)
+	addr := b.AdminAddr()
+	for name, tc := range map[string]struct {
+		header string
+		want   int
+	}{
+		"no token":      {"", http.StatusUnauthorized},
+		"bearer token":  {"Authorization: Bearer s3cret", http.StatusOK},
+		"admin header":  {"X-Admin-Token: s3cret", http.StatusOK},
+		"another token": {"X-Admin-Token: other", http.StatusUnauthorized},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, "http://"+addr+"/healthz", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.header != "" {
+				key, value, _ := strings.Cut(tc.header, ": ")
+				req.Header.Set(key, value)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.want {
+				t.Errorf("status %d, want %d", resp.StatusCode, tc.want)
+			}
+		})
 	}
 }

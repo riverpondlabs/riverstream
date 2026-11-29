@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/riverpondlabs/riverstream/auth"
 	"github.com/riverpondlabs/riverstream/engine"
 	"github.com/riverpondlabs/riverstream/protocol"
 	"github.com/riverpondlabs/riverstream/protocol/kafka"
@@ -29,13 +30,18 @@ type Config struct {
 	// after. A storage holds one cluster: a config naming another id than
 	// the one the storage keeps is refused.
 	ClusterID string
-	// NodeID is the broker's id, in metadata. The default is 1.
-	NodeID int32
+	// NodeID is the broker's id, in metadata. The default is 1. A nil id
+	// takes the default; a pointer to 0 names broker 0, which Kafka allows.
+	NodeID *int32
 	// Engine configures the engine: the default partitions, the limits.
 	Engine engine.Config
-	// Kafka configures the protocol on every listener: the frame limits,
-	// the timeouts. Each listener's own settings are its own.
+	// Kafka configures the protocol on every listener that speaks it: the
+	// frame limits, the timeouts. Each listener's own settings are its own.
 	Kafka kafka.Config
+	// Protocols are the protocols a listener may speak, by name. The
+	// Kafka protocol is always there, and a name here adds another or
+	// replaces it.
+	Protocols map[string]ProtocolFactory
 	// Listeners are where clients reach the broker. The default is one
 	// Kafka listener on 127.0.0.1:9092.
 	Listeners []Listener
@@ -50,12 +56,43 @@ type Config struct {
 	Logger *slog.Logger
 }
 
-// Storage selects the storage backend.
+// Storage selects the storage backend. One of URL or Open names it.
 type Storage struct {
 	// URL names the backend by its scheme and configures it with the rest:
 	// "sqlite:data/riverstream.db" keeps a file, and "memory://" keeps
 	// everything in memory.
 	URL string
+	// Open opens a backend directly, for a caller that has one already or
+	// makes one its own way. It takes precedence over URL and Registry.
+	Open func(context.Context) (store.Store, error)
+	// Registry maps URL schemes to their backends. With none, the broker's
+	// default registry is used.
+	Registry *store.Registry
+}
+
+// ProtocolFactory makes a protocol's server for a listener. A caller that
+// speaks another protocol names one in Config.Protocols; the Kafka one is
+// the broker's own and needs no entry.
+type ProtocolFactory func(ProtocolDeps) (protocol.Server, error)
+
+// ProtocolDeps is what a protocol is made with. A factory reads the settings
+// of its listener and the engine over the storage, and returns a server that
+// speaks its protocol on every connection the listener takes.
+type ProtocolDeps struct {
+	// Listener is the listener the protocol is served on, with its own
+	// settings.
+	Listener Listener
+	// NodeID and ClusterID identify the broker in the protocol's answers.
+	NodeID    int32
+	ClusterID string
+	// Engine is the streaming semantics of the broker.
+	Engine *engine.Engine
+	// Store is the backend the engine runs over.
+	Store store.Store
+	// Logger is where the protocol logs.
+	Logger *slog.Logger
+	// Observer is told of what the protocol does, when there is one.
+	Observer protocol.Observer
 }
 
 // Admin is the operations endpoint.
@@ -63,6 +100,11 @@ type Admin struct {
 	// Addr is the "host:port" the endpoint binds, with ":0" for a free
 	// port. Empty has no endpoint.
 	Addr string
+	// Token, when set, is required of every request, as
+	// "Authorization: Bearer TOKEN" or "X-Admin-Token: TOKEN". Empty
+	// leaves the endpoint open, which a listener on another host should
+	// not be.
+	Token string
 }
 
 // DefaultConfig is the config a broker is made with by default: everything
@@ -70,10 +112,19 @@ type Admin struct {
 func DefaultConfig() Config {
 	return Config{
 		Storage:   Storage{URL: "memory://"},
-		NodeID:    1,
-		Listeners: []Listener{{Name: ProtocolKafka, Protocol: ProtocolKafka, Addr: "127.0.0.1:9092"}},
+		NodeID:    ptr(int32(1)),
+		Listeners: []Listener{{Name: ProtocolKafka, Protocol: ProtocolKafka, Addr: "127.0.0.1:9092", MaxConnections: defaultMaxConnections}},
 	}
 }
+
+// defaultNodeID is the broker id a config that names none takes.
+const defaultNodeID = 1
+
+func ptr[T any](v T) *T { return &v }
+
+// defaultMaxConnections bounds the listeners a config names no limit for at
+// the default, so that one client cannot open connections without end.
+const defaultMaxConnections = 1000
 
 // DefaultRegistry is the storage backends a broker opens, by URL scheme:
 // sqlite and memory.
@@ -91,11 +142,11 @@ var defaultRegistry = sync.OnceValue(func() *store.Registry {
 // withDefaults returns the config with every zero field set to its default,
 // and every listener named.
 func (c Config) withDefaults() Config {
-	if c.Storage.URL == "" {
+	if c.Storage.URL == "" && c.Storage.Open == nil {
 		c.Storage.URL = DefaultConfig().Storage.URL
 	}
-	if c.NodeID == 0 {
-		c.NodeID = 1
+	if c.NodeID == nil {
+		c.NodeID = ptr(int32(defaultNodeID))
 	}
 	if len(c.Listeners) == 0 {
 		c.Listeners = DefaultConfig().Listeners
@@ -115,12 +166,20 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
+// nodeID is the broker's id, with the default filled in.
+func (c Config) nodeID() int32 {
+	if c.NodeID == nil {
+		return defaultNodeID
+	}
+	return *c.NodeID
+}
+
 // Validate reports what is wrong with the config, if anything.
 func (c Config) Validate() error {
-	if c.Storage.URL == "" {
-		return errors.New("riverstream: the storage names no URL")
+	if c.Storage.URL == "" && c.Storage.Open == nil {
+		return errors.New("riverstream: the storage names no URL and no opener")
 	}
-	if c.NodeID < 0 {
+	if c.NodeID != nil && *c.NodeID < 0 {
 		return errors.New("riverstream: NodeID is negative")
 	}
 	if err := c.Engine.Validate(); err != nil {
@@ -138,8 +197,8 @@ func (c Config) Validate() error {
 		if l.Addr == "" {
 			return fmt.Errorf("riverstream: listener %q names no address", l.Name)
 		}
-		if l.Protocol != ProtocolKafka {
-			return fmt.Errorf("riverstream: listener %q speaks %q, where the broker speaks %q alone", l.Name, l.Protocol, ProtocolKafka)
+		if _, ok := c.protocolFactory(l.Protocol); !ok {
+			return fmt.Errorf("riverstream: listener %q speaks %q, which no protocol serves", l.Name, l.Protocol)
 		}
 		if err := l.validate(); err != nil {
 			return err
@@ -148,12 +207,61 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// openStorage opens the backend the URL names and makes sure it can serve.
+// protocolFactory returns the factory that serves the protocol, or reports
+// that there is none. Kafka is always there; a caller may replace it in
+// Config.Protocols.
+func (c Config) protocolFactory(name string) (ProtocolFactory, bool) {
+	if factory, ok := c.Protocols[name]; ok {
+		return factory, true
+	}
+	if name == ProtocolKafka {
+		return c.kafkaFactory, true
+	}
+	return nil, false
+}
+
+// kafkaFactory is the broker's own Kafka protocol, configured by Config.
+func (c Config) kafkaFactory(deps ProtocolDeps) (protocol.Server, error) {
+	cfg := c.Kafka
+	cfg.NodeID, cfg.ClusterID = deps.NodeID, deps.ClusterID
+	cfg.AdvertisedListener = deps.Listener.Advertised
+	cfg.Observer, cfg.Logger = deps.Observer, deps.Logger
+	cfg.AdminPrincipals = deps.Listener.AdminPrincipals
+	if deps.Listener.Auth != nil {
+		authCfg := *deps.Listener.Auth
+		authCfg.Credentials, _ = store.AsPrincipalStore(deps.Store)
+		authenticator, err := auth.New(authCfg)
+		if err != nil {
+			return nil, fmt.Errorf("riverstream: listener %q: %w", deps.Listener.Name, err)
+		}
+		cfg.Auth = authenticator
+	}
+	server, err := kafka.New(cfg, deps.Engine)
+	if err != nil {
+		return nil, fmt.Errorf("riverstream: listener %q: %w", deps.Listener.Name, err)
+	}
+	return server, nil
+}
+
+// openStorage opens the backend the config names, and makes sure it can
+// serve.
 func (c Config) openStorage() (store.Store, error) {
 	ctx := context.Background()
-	backend, err := DefaultRegistry().Open(ctx, c.Storage.URL)
+	var backend store.Store
+	var err error
+	switch {
+	case c.Storage.Open != nil:
+		backend, err = c.Storage.Open(ctx)
+	case c.Storage.Registry != nil:
+		backend, err = c.Storage.Registry.Open(ctx, c.Storage.URL)
+	default:
+		backend, err = DefaultRegistry().Open(ctx, c.Storage.URL)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("riverstream: the storage at %s: %w", c.Storage.URL, err)
+	}
+	if backend == nil {
+		return nil, errors.New("riverstream: the storage opener returned no backend")
 	}
 	if err := backend.Ping(ctx); err != nil {
 		_ = backend.Close()

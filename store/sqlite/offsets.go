@@ -3,7 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"errors"
+	"strings"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/store"
@@ -99,7 +99,8 @@ func (b *Backend) FetchOffsets(ctx context.Context, name string, partitions []st
 		})
 	}
 	// With partitions, every one of them is answered, whether or not the
-	// group committed to it.
+	// group committed to it. The positions are read in one query at a
+	// time, rather than one query a partition.
 	return read(ctx, b, func(tx *sql.Tx) (map[store.PartitionRef]store.CommittedOffset, error) {
 		id, err := groupSeq(ctx, tx, name)
 		if err != nil {
@@ -107,19 +108,40 @@ func (b *Backend) FetchOffsets(ctx context.Context, name string, partitions []st
 		}
 		committed := make(map[store.PartitionRef]store.CommittedOffset, len(partitions))
 		for _, ref := range partitions {
-			row := tx.QueryRowContext(ctx, `
+			committed[ref] = store.Uncommitted()
+		}
+		for start := 0; start < len(partitions); start += 400 {
+			end := min(start+400, len(partitions))
+			args := make([]any, 0, 1+2*(end-start))
+			args = append(args, id)
+			var where strings.Builder
+			for i, ref := range partitions[start:end] {
+				if i > 0 {
+					where.WriteString(" or ")
+				}
+				where.WriteString("(s.name = ? and o.partition = ?)")
+				args = append(args, ref.Stream, ref.Partition)
+			}
+			rows, err := tx.QueryContext(ctx, `
 				select `+committedColumns+`
 				from group_offsets o join streams s on s.seq = o.stream_id
-				where o.group_id = ? and s.name = ? and o.partition = ?`, id, ref.Stream, ref.Partition)
-			_, c, err := scanCommitted(row)
-			switch {
-			case errors.Is(err, sql.ErrNoRows):
-				committed[ref] = store.Uncommitted()
-			case err != nil:
-				return nil, err
-			default:
+				where o.group_id = ? and (`+where.String()+`)`, args...)
+			if err != nil {
+				return nil, wrap(err)
+			}
+			for rows.Next() {
+				ref, c, err := scanCommitted(rows)
+				if err != nil {
+					_ = rows.Close()
+					return nil, err
+				}
 				committed[ref] = c
 			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return nil, wrap(err)
+			}
+			_ = rows.Close()
 		}
 		return committed, nil
 	})

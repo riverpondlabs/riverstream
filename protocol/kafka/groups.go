@@ -10,7 +10,7 @@ import "github.com/twmb/franz-go/pkg/kmsg"
 // and no assignment is settled.
 func (s *Server) describeGroups(r *request, q *kmsg.DescribeGroupsRequest) (*kmsg.DescribeGroupsResponse, error) {
 	resp := kmsg.NewDescribeGroupsResponse()
-	for _, d := range s.engine.Coordinator().Describe(r.ctx, q.Groups) {
+	for _, d := range s.groups.Describe(r.ctx, q.Groups) {
 		out := defaults(&kmsg.DescribeGroupsResponseGroup{
 			Group:        d.Group,
 			State:        string(d.State),
@@ -37,7 +37,7 @@ func (s *Server) describeGroups(r *request, q *kmsg.DescribeGroupsRequest) (*kms
 // is not kept.
 func (s *Server) listGroups(r *request, q *kmsg.ListGroupsRequest) (*kmsg.ListGroupsResponse, error) {
 	resp := kmsg.NewListGroupsResponse()
-	groups, err := s.engine.Coordinator().List(r.ctx, q.StatesFilter)
+	groups, err := s.groups.List(r.ctx, q.StatesFilter)
 	resp.ErrorCode = int16(codeOf(err))
 	for _, g := range groups {
 		resp.Groups = append(resp.Groups, kmsg.ListGroupsResponseGroup{
@@ -53,7 +53,7 @@ func (s *Server) listGroups(r *request, q *kmsg.ListGroupsRequest) (*kmsg.ListGr
 // own.
 func (s *Server) deleteGroups(r *request, q *kmsg.DeleteGroupsRequest) (*kmsg.DeleteGroupsResponse, error) {
 	resp := kmsg.NewDeleteGroupsResponse()
-	for _, d := range s.engine.Coordinator().Delete(r.ctx, q.Groups) {
+	for _, d := range s.groups.Delete(r.ctx, q.Groups) {
 		out := kmsg.DeleteGroupsResponseGroup{Group: d.Group}
 		if d.Err != nil {
 			out.ErrorCode = int16(codeOf(d.Err))

@@ -29,6 +29,7 @@ const (
 	errUnknownMember            errorCode = 25
 	errInvalidSessionTimeout    errorCode = 26
 	errRebalanceInProgress      errorCode = 27
+	errClusterAuthorization     errorCode = 29
 	errInvalidTimestamp         errorCode = 32
 	errUnsupportedSASL          errorCode = 33
 	errIllegalSASLState         errorCode = 34
@@ -76,6 +77,7 @@ var codeNames = map[errorCode]string{
 	errUnknownMember:            "UNKNOWN_MEMBER_ID",
 	errInvalidSessionTimeout:    "INVALID_SESSION_TIMEOUT",
 	errRebalanceInProgress:      "REBALANCE_IN_PROGRESS",
+	errClusterAuthorization:     "CLUSTER_AUTHORIZATION_FAILED",
 	errInvalidTimestamp:         "INVALID_TIMESTAMP",
 	errUnsupportedSASL:          "UNSUPPORTED_SASL_MECHANISM",
 	errIllegalSASLState:         "ILLEGAL_SASL_STATE",

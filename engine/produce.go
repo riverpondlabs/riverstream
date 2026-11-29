@@ -5,9 +5,9 @@ import (
 	stderrors "errors"
 	"time"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
-	"github.com/riverpondlabs/riverstream/store"
 )
 
 // ProducePartition is what to append to a partition.
@@ -110,7 +110,7 @@ func (e *Engine) producePartition(ctx context.Context, stream string, p ProduceP
 		}
 		appended[i] = checked
 	}
-	ref := store.PartitionRef{Stream: stream, Partition: p.Partition}
+	ref := domain.PartitionRef{Stream: stream, Partition: p.Partition}
 	result, err := e.store.Append(ctx, ref, appended)
 	if err != nil {
 		// A stream that is gone behind the engine's back is not cached

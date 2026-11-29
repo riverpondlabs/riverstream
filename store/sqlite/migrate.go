@@ -16,6 +16,7 @@ var migrations embed.FS
 // The database's schema version is how many of them have been.
 var migrationFiles = []string{
 	"001_init.sql",
+	"002_batches_by_last_offset.sql",
 }
 
 // migrate brings the database's schema up to date. It is a write transaction,

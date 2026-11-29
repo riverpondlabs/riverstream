@@ -74,6 +74,29 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 		}
 	})
 
+	t.Run("WatermarksMany", func(t *testing.T) {
+		s := open(t)
+		create(ctx, t, s, "orders", nil)
+		mustAppend(ctx, t, s, store.PartitionRef{Stream: "orders", Partition: 0}, batch(t, 2, 1))
+		refs := []store.PartitionRef{
+			{Stream: "orders", Partition: 0},
+			{Stream: "orders", Partition: 1},
+			{Stream: "orders", Partition: 0},
+			{Stream: "missing", Partition: 0},
+		}
+		told, err := s.WatermarksMany(ctx, refs)
+		wantNoError(t, err)
+		if len(told) != len(refs) {
+			t.Fatalf("WatermarksMany returned %d partitions, want %d", len(told), len(refs))
+		}
+		if told[0].Err != nil || told[0].Watermarks.LogEndOffset != 2 ||
+			told[1].Err != nil || told[1].Watermarks != (store.Watermarks{}) ||
+			told[2].Err != nil || told[2].Watermarks.LogEndOffset != 2 {
+			t.Errorf("the known partitions are %+v", told)
+		}
+		wantCode(t, told[3].Err, errors.UnknownStream)
+	})
+
 	// A batch is parsed from a buffer that the caller goes on to reuse:
 	// what was appended is what was parsed, not what the buffer says later.
 	t.Run("AppendKeepsWhatWasParsed", func(t *testing.T) {
@@ -367,6 +390,26 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 		// Both ends of the range must be inside the log.
 		for _, r := range [][2]int64{{0, 5}, {9, 12}, {10, 9}, {9, 9}} {
 			wantCode(t, s.Replace(ctx, ref, r[0], r[1], nil), errors.InvalidArgument)
+		}
+	})
+
+	t.Run("ReplaceKeepsWhatWasParsed", func(t *testing.T) {
+		s := open(t)
+		create(ctx, t, s, "orders", nil)
+		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		mustAppend(ctx, t, s, ref, batch(t, 2, 1))
+		built := oneRecordAt(t, 0, 7)
+		buffer := bytes.Clone(built.Bytes())
+		parsed, err := record.Parse(buffer)
+		wantNoError(t, err)
+
+		wantNoError(t, s.Replace(ctx, ref, 0, 2, []*record.Batch{parsed}))
+		for i := range buffer {
+			buffer[i] = 0xff
+		}
+		data := read(ctx, t, s, ref, 0)
+		if len(data.Batches) != 1 || !bytes.Equal(data.Batches[0].Bytes(), built.Bytes()) {
+			t.Error("the replaced batch changed with the buffer it was parsed from")
 		}
 	})
 

@@ -18,6 +18,7 @@ import (
 const (
 	kafkaMinSessionTimeout     = 6 * time.Second
 	kafkaMaxSessionTimeout     = 30 * time.Minute
+	kafkaMaxRebalanceTimeout   = 5 * time.Minute
 	kafkaInitialRebalanceDelay = 3 * time.Second
 	kafkaMaxOffsetMetadata     = 4096
 	kafkaEmptyGroupTTL         = 7 * 24 * time.Hour
@@ -37,6 +38,10 @@ type Config struct {
 	// The defaults are 6 seconds and 30 minutes, which are Kafka's.
 	MinSessionTimeout time.Duration
 	MaxSessionTimeout time.Duration
+	// MaxRebalanceTimeout bounds the time a rebalance may take, however
+	// long a member asks for. A member asking for more has its time cut to
+	// this. The default is 5 minutes, Kafka's max.poll.interval.ms.
+	MaxRebalanceTimeout time.Duration
 	// MaxOffsetMetadata is how many characters a committed position may
 	// carry as its note. The default is 4096, which is Kafka's.
 	MaxOffsetMetadata int
@@ -57,6 +62,7 @@ func DefaultConfig() Config {
 		InitialRebalanceDelay: kafkaInitialRebalanceDelay,
 		MinSessionTimeout:     kafkaMinSessionTimeout,
 		MaxSessionTimeout:     kafkaMaxSessionTimeout,
+		MaxRebalanceTimeout:   kafkaMaxRebalanceTimeout,
 		MaxOffsetMetadata:     kafkaMaxOffsetMetadata,
 		EmptyGroupTTL:         kafkaEmptyGroupTTL,
 	}
@@ -73,6 +79,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxSessionTimeout == 0 {
 		c.MaxSessionTimeout = d.MaxSessionTimeout
+	}
+	if c.MaxRebalanceTimeout == 0 {
+		c.MaxRebalanceTimeout = d.MaxRebalanceTimeout
 	}
 	if c.MaxOffsetMetadata == 0 {
 		c.MaxOffsetMetadata = d.MaxOffsetMetadata
@@ -95,6 +104,8 @@ func (c Config) Validate() error {
 		return stderrors.New("coordinator: a session timeout limit is negative")
 	case c.MinSessionTimeout > c.MaxSessionTimeout:
 		return stderrors.New("coordinator: MinSessionTimeout is above MaxSessionTimeout")
+	case c.MaxRebalanceTimeout < 0:
+		return stderrors.New("coordinator: MaxRebalanceTimeout is negative")
 	case c.MaxOffsetMetadata < 0:
 		return stderrors.New("coordinator: MaxOffsetMetadata is negative")
 	}
@@ -117,9 +128,18 @@ type Coordinator struct {
 	done      chan struct{}
 	closeOnce sync.Once
 
-	// mu guards byName.
-	mu     sync.Mutex
-	byName map[string]*group
+	// mu guards byName and loading.
+	mu      sync.Mutex
+	byName  map[string]*group
+	loading map[string]*loadCall
+}
+
+// loadCall is one group being read from the backend, which every request for
+// the same group waits on rather than reading it again.
+type loadCall struct {
+	done chan struct{}
+	g    *group
+	err  error
 }
 
 // New returns a coordinator over the groups and committed positions of a
@@ -140,6 +160,7 @@ func New(cfg Config, groups store.GroupStore, offsets store.OffsetStore) (*Coord
 		newID:   newMemberID,
 		done:    make(chan struct{}),
 		byName:  map[string]*group{},
+		loading: map[string]*loadCall{},
 	}, nil
 }
 
@@ -212,6 +233,9 @@ type group struct {
 // caller must unlock it. A group that does not exist is an error, unless
 // create says to make it: a member joining makes the group it joins.
 func (c *Coordinator) enter(ctx context.Context, name string, create bool) (*group, error) {
+	if c.isClosed() {
+		return nil, store.ErrClosed()
+	}
 	g, err := c.load(ctx, name, create)
 	if err != nil {
 		return nil, err
@@ -221,13 +245,58 @@ func (c *Coordinator) enter(ctx context.Context, name string, create bool) (*gro
 }
 
 // load returns the group, reading it from the backend the first time it is
-// asked for.
+// asked for. A read is done outside the map's lock, and requests for the same
+// group wait on the read rather than starting another. A group read after
+// Close is returned but not kept: Close has forgotten it, and a later read
+// reads the backend again.
 func (c *Coordinator) load(ctx context.Context, name string, create bool) (*group, error) {
+	if closed := c.isClosed(); closed && create {
+		return nil, store.ErrClosed()
+	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if g, ok := c.byName[name]; ok {
+		c.mu.Unlock()
 		return g, nil
 	}
+	if call, ok := c.loading[name]; ok {
+		c.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.g, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-c.done:
+			return nil, store.ErrClosed()
+		}
+	}
+	call := &loadCall{done: make(chan struct{})}
+	c.loading[name] = call
+	c.mu.Unlock()
+
+	g, err := c.readGroup(ctx, name, create)
+
+	c.mu.Lock()
+	nowClosed := c.isClosed()
+	if err == nil && nowClosed && create {
+		err = store.ErrClosed()
+	}
+	if err == nil && !nowClosed {
+		if existing, ok := c.byName[name]; ok {
+			g = existing
+		} else {
+			c.byName[name] = g
+		}
+	}
+	delete(c.loading, name)
+	call.g, call.err = g, err
+	c.mu.Unlock()
+	close(call.done)
+	return g, err
+}
+
+// readGroup reads a group from the backend, making it when create says to
+// and it is not there.
+func (c *Coordinator) readGroup(ctx context.Context, name string, create bool) (*group, error) {
 	rec, err := c.groups.GetGroup(ctx, name)
 	if stderrors.Is(err, errors.UnknownGroup) && create {
 		if rec, err = c.makeGroup(ctx, name); err != nil {
@@ -246,8 +315,17 @@ func (c *Coordinator) load(ctx context.Context, name string, create bool) (*grou
 	for _, m := range g.st.Members {
 		m.lastHeartbeat = now
 	}
-	c.byName[name] = g
 	return g, nil
+}
+
+// isClosed says whether Close has been called.
+func (c *Coordinator) isClosed() bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
 }
 
 // makeGroup stores a new, empty group, and returns its record. A group of
@@ -315,11 +393,14 @@ func (c *Coordinator) save(ctx context.Context, g *group) error {
 // answered, and sets the group's timer for what is due next. It is called
 // with the group locked, on every change and at the start of every request.
 func (c *Coordinator) look(ctx context.Context, g *group, now time.Time) {
+	if c.isClosed() {
+		return
+	}
 	// An empty group that has held no position for long enough is
 	// forgotten, so that groups a client made and abandoned do not pile
 	// up for the life of the broker. It is done before anything else is
 	// looked at: there is nothing left in the group to settle.
-	if c.expired(g, now) {
+	if c.expired(ctx, g, now) {
 		return
 	}
 	outcome := g.st.settle(now)
@@ -346,7 +427,7 @@ func (c *Coordinator) look(ctx context.Context, g *group, now time.Time) {
 //
 // A group with positions is kept: forgetting it would forget the positions,
 // which a reader that comes back for them expects to find.
-func (c *Coordinator) expired(g *group, now time.Time) bool {
+func (c *Coordinator) expired(ctx context.Context, g *group, now time.Time) bool {
 	if c.cfg.EmptyGroupTTL < 0 || g.st.State != Empty || g.st.EmptySince.IsZero() {
 		return false
 	}
@@ -355,11 +436,11 @@ func (c *Coordinator) expired(g *group, now time.Time) bool {
 	}
 	// A group that committed something is worth keeping, even empty: the
 	// positions are what a reader resumes from.
-	committed, err := c.offsets.FetchOffsets(context.Background(), g.name, nil)
+	committed, err := c.offsets.FetchOffsets(ctx, g.name, nil)
 	if err != nil || len(committed) > 0 {
 		return false
 	}
-	if err := c.groups.DeleteGroup(context.Background(), g.name); err != nil {
+	if err := c.groups.DeleteGroup(ctx, g.name); err != nil {
 		// The group stays in memory and is tried again: a backend that
 		// cannot be written to now may well be later.
 		c.log.Warn("could not forget an empty consumer group", "group", g.name, "err", err)

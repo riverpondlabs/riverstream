@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/record"
-	"github.com/riverpondlabs/riverstream/store"
 )
 
 // FetchPartition is what to read from a partition.
@@ -91,13 +91,21 @@ type FetchedStream struct {
 // wait is one look. When the context ends, the read returns what it has.
 func (e *Engine) Fetch(ctx context.Context, req FetchRequest) []FetchedStream {
 	out := make([]FetchedStream, len(req.Streams))
-	var refs []store.PartitionRef
+	var refs []domain.PartitionRef
 	for i, s := range req.Streams {
 		out[i] = FetchedStream{Name: s.Name, Partitions: make([]FetchedPartition, len(s.Partitions))}
 		for j, p := range s.Partitions {
 			out[i].Partitions[j] = FetchedPartition{Partition: p.Partition}
-			refs = append(refs, store.PartitionRef{Stream: s.Name, Partition: p.Partition})
+			refs = append(refs, domain.PartitionRef{Stream: s.Name, Partition: p.Partition})
 		}
+	}
+	// A read with nothing to read is one look, not a wait for a wake that
+	// no partition can give.
+	if len(refs) == 0 {
+		return out
+	}
+	if e.isClosed() {
+		return out
 	}
 	// No bound of its own, or a negative one, leaves the read to the
 	// engine's.
@@ -131,9 +139,19 @@ func (e *Engine) Fetch(ctx context.Context, req FetchRequest) []FetchedStream {
 		if e.fetchRound(ctx, req, out, budget) || !time.Now().Before(deadline) {
 			return out
 		}
-		if waitFor(ctx, waits, deadline); ctx.Err() != nil {
+		if waitFor(ctx, waits, deadline, e.done); ctx.Err() != nil || e.isClosed() {
 			return out
 		}
+	}
+}
+
+// isClosed says whether Close has been called.
+func (e *Engine) isClosed() bool {
+	select {
+	case <-e.done:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -150,8 +168,8 @@ func (e *Engine) fetchRound(ctx context.Context, req FetchRequest, out []Fetched
 	for i, s := range req.Streams {
 		for j, p := range s.Partitions {
 			fp := &out[i].Partitions[j]
-			ref := store.PartitionRef{Stream: s.Name, Partition: p.Partition}
-			data, err := e.store.Read(ctx, ref, p.Offset, store.ReadLimit{MaxBytes: int(max(p.MaxBytes, 0)), MinOneBatch: true})
+			ref := domain.PartitionRef{Stream: s.Name, Partition: p.Partition}
+			data, err := e.store.Read(ctx, ref, p.Offset, domain.ReadLimit{MaxBytes: int(max(p.MaxBytes, 0)), MinOneBatch: true})
 			if err != nil {
 				// A partition that cannot be read at the offset asked
 				// for still has watermarks to give when it is there:
@@ -185,15 +203,18 @@ func (e *Engine) fetchRound(ctx context.Context, req FetchRequest, out []Fetched
 	return failed || total > 0 && total >= int(max(req.MinBytes, 0))
 }
 
-// waitFor blocks until one of the channels closes, the deadline passes, or
-// the context ends.
-func waitFor(ctx context.Context, waits []<-chan struct{}, deadline time.Time) {
-	cases := make([]reflect.SelectCase, 0, len(waits)+2)
+// waitFor blocks until one of the channels closes, the deadline passes, the
+// context ends, or the engine is closed.
+func waitFor(ctx context.Context, waits []<-chan struct{}, deadline time.Time, done <-chan struct{}) {
+	cases := make([]reflect.SelectCase, 0, len(waits)+3)
 	for _, ch := range waits {
 		cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ch)})
 	}
-	if done := ctx.Done(); done != nil {
+	if done != nil {
 		cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(done)})
+	}
+	if ctx.Done() != nil {
+		cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ctx.Done())})
 	}
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()

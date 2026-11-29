@@ -9,6 +9,7 @@ import (
 	"net"
 
 	"github.com/riverpondlabs/riverstream/auth"
+	"github.com/riverpondlabs/riverstream/engine"
 	"github.com/riverpondlabs/riverstream/protocol"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
@@ -18,6 +19,7 @@ import (
 type Server struct {
 	cfg    Config
 	engine engineAPI
+	groups engine.GroupCoordinator
 	log    *slog.Logger
 	// limits bound a connection's frames.
 	limits protocol.FrameLimits
@@ -40,6 +42,7 @@ func New(cfg Config, e engineAPI) (*Server, error) {
 	s := &Server{
 		cfg:    cfg,
 		engine: e,
+		groups: e.GroupCoordinator(),
 		log:    cfg.Logger.With("protocol", Name),
 		limits: cfg.frameLimits(cfg.MaxFrameBytes),
 		routes: map[kmsg.Key]*route{},
