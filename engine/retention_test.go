@@ -4,6 +4,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"github.com/riverpondlabs/riverstream/domain"
 	"strconv"
 	"testing"
 	"testing/synctest"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
-	"github.com/riverpondlabs/riverstream/store"
 )
 
 // tombstone is a batch of one record with a key and no value, which removes
@@ -128,7 +128,7 @@ func TestRetentionBySize(t *testing.T) {
 	}
 
 	// Lowering the limit takes another batch away at the next sweep.
-	lower := []store.ConfigOp{{Name: ConfigRetentionBytes, Op: store.ConfigSet, Value: strconv.Itoa(oneBatch)}}
+	lower := []domain.ConfigOp{{Name: ConfigRetentionBytes, Op: domain.ConfigSet, Value: strconv.Itoa(oneBatch)}}
 	if _, err := e.AlterStreamConfig(ctx, "orders", lower); err != nil {
 		t.Fatalf("AlterStreamConfig: %v", err)
 	}
@@ -352,5 +352,20 @@ func TestRetentionBySizeAcrossWindows(t *testing.T) {
 	// eight before them are gone.
 	if start, end := watermarks(ctx, t, e, "sized", 0); start != 8 || end != 10 {
 		t.Errorf("after retention the log runs from %d to %d, want 8 to 10", start, end)
+	}
+}
+
+// A retention limit smaller than the newest batch does not remove the active
+// batch: a reader always has the newest records to make progress from.
+func TestRetentionKeepsTheActiveBatch(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+	create(ctx, t, e, "orders", 1, map[string]string{"retention.ms": "-1", "retention.bytes": "1"})
+	produce(ctx, t, e, "orders", 0, one("a", "1"))
+	if err := e.SweepRetention(ctx); err != nil {
+		t.Fatalf("SweepRetention: %v", err)
+	}
+	if start, end := watermarks(ctx, t, e, "orders", 0); start != 0 || end != 1 {
+		t.Errorf("after a sweep with a one-byte limit the log runs from %d to %d, want 0 to 1", start, end)
 	}
 }

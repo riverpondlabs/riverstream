@@ -3,12 +3,12 @@ package engine
 import (
 	"context"
 	stderrors "errors"
+	"github.com/riverpondlabs/riverstream/domain"
 	"testing"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
-	"github.com/riverpondlabs/riverstream/store"
 )
 
 func TestCreateStream(t *testing.T) {
@@ -91,7 +91,7 @@ func TestListAndDeleteStreams(t *testing.T) {
 
 	create(ctx, t, e, "orders", 1, nil)
 	create(ctx, t, e, "clicks", 1, nil)
-	if _, err := e.GetStreamByID(ctx, store.StreamID{}); !stderrors.Is(err, errors.UnknownStream) {
+	if _, err := e.GetStreamByID(ctx, domain.ID{}); !stderrors.Is(err, errors.UnknownStream) {
 		t.Errorf("a stream with no ID: err = %v, want UnknownStream", err)
 	}
 	orders, _ := e.GetStream(ctx, "orders")
@@ -164,9 +164,9 @@ func TestAlterStreamConfig(t *testing.T) {
 	// The stream takes a batch of a few hundred bytes.
 	produce(ctx, t, e, "orders", 0, one("k", "v"))
 
-	config, err := e.AlterStreamConfig(ctx, "orders", []store.ConfigOp{
-		{Name: "max.message.bytes", Op: store.ConfigSet, Value: "10"},
-		{Name: "retention.ms", Op: store.ConfigDelete},
+	config, err := e.AlterStreamConfig(ctx, "orders", []domain.ConfigOp{
+		{Name: "max.message.bytes", Op: domain.ConfigSet, Value: "10"},
+		{Name: "retention.ms", Op: domain.ConfigDelete},
 	})
 	if err != nil || !mapsEqual(config, map[string]string{"max.message.bytes": "10"}) {
 		t.Fatalf("AlterStreamConfig = %v, %v", config, err)
@@ -178,7 +178,7 @@ func TestAlterStreamConfig(t *testing.T) {
 	}
 
 	// A change the engine cannot read is refused, and changes nothing.
-	_, err = e.AlterStreamConfig(ctx, "orders", []store.ConfigOp{{Name: "retention.ms", Op: store.ConfigSet, Value: "forever"}})
+	_, err = e.AlterStreamConfig(ctx, "orders", []domain.ConfigOp{{Name: "retention.ms", Op: domain.ConfigSet, Value: "forever"}})
 	if !stderrors.Is(err, errors.InvalidConfig) {
 		t.Errorf("AlterStreamConfig with a bad value: err = %v, want InvalidConfig", err)
 	}

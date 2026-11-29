@@ -152,6 +152,12 @@ func (e *Engine) expireBySize(ctx context.Context, ref domain.PartitionRef, limi
 		kept += sizes[i]
 		start = starts[i]
 	}
+	// The newest batch is the active one: a retention limit smaller than it
+	// does not remove it, as a Kafka broker keeps its active segment. The
+	// log then exceeds the limit until newer batches push it out.
+	if start == w.LogEndOffset && len(starts) > 0 {
+		start = starts[len(starts)-1]
+	}
 	if start <= w.LogStartOffset {
 		return nil
 	}

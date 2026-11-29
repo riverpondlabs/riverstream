@@ -112,9 +112,10 @@ cluster's id from its first start; a config naming another id is refused.
   `X-Admin-Token`. An endpoint on a non-loopback address without a token is
   logged as a warning at start.
 
-**There is no authorization.** Anyone a listener lets in can do everything,
-including managing other users' credentials. Bind authenticated listeners to
-the networks that should reach them.
+**There is no general authorization.** A listener that lets a client in also
+lets it produce and consume; SCRAM credential management is limited to its
+`admin_principals`. Bind authenticated listeners to the networks that should
+reach them.
 
 ### Operations endpoint
 
@@ -122,7 +123,9 @@ With `admin.addr` set, the broker serves:
 
 | Path       | What it says                                                |
 |------------|-------------------------------------------------------------|
-| `/healthz` | `ok` while the storage answers, 503 otherwise               |
+| `/livez`   | `ok` while the process is up                                |
+| `/readyz`  | `ok` while the storage answers, 503 otherwise               |
+| `/healthz` | the older name for `/readyz`                                |
 | `/stats`   | JSON: version, cluster, listeners, streams, groups, counts   |
 | `/metrics` | Prometheus: connections, requests and bytes by API           |
 

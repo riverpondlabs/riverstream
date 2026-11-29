@@ -8,25 +8,6 @@ import (
 	"github.com/riverpondlabs/riverstream/record"
 )
 
-// PartitionRef names one partition of a stream.
-type PartitionRef = domain.PartitionRef
-
-// Watermarks bound a partition's log.
-type Watermarks = domain.Watermarks
-
-// AppendResult reports what Append did.
-type AppendResult = domain.AppendResult
-
-// ReadLimit bounds a Read.
-type ReadLimit = domain.ReadLimit
-
-// PartitionData is what Read returns.
-type PartitionData = domain.PartitionData
-
-// PartitionWatermark is one partition's watermarks, or why they cannot be
-// told.
-type PartitionWatermark = domain.PartitionWatermark
-
 // LogStore holds the records of a stream.
 type LogStore interface {
 	// Append appends batches to the partition and assigns their offsets:
@@ -45,7 +26,7 @@ type LogStore interface {
 	// The batches stay the caller's, bytes included: a backend that keeps
 	// them past the call copies them, so that what the caller does with
 	// the buffer they were parsed from is of no consequence.
-	Append(ctx context.Context, ref PartitionRef, batches []*record.Batch) (AppendResult, error)
+	Append(ctx context.Context, ref domain.PartitionRef, batches []*record.Batch) (domain.AppendResult, error)
 
 	// Read returns whole batches from the partition, in offset order. It
 	// starts with the batch that holds offset, or the first batch after
@@ -54,32 +35,32 @@ type LogStore interface {
 	// batch regardless. offset must lie between the log start offset and
 	// the log end offset, offset included at both ends, or Read fails with
 	// errors.OffsetOutOfRange.
-	Read(ctx context.Context, ref PartitionRef, offset int64, limit ReadLimit) (PartitionData, error)
+	Read(ctx context.Context, ref domain.PartitionRef, offset int64, limit domain.ReadLimit) (domain.PartitionData, error)
 
 	// Watermarks returns the bounds of the partition's log.
-	Watermarks(ctx context.Context, ref PartitionRef) (Watermarks, error)
+	Watermarks(ctx context.Context, ref domain.PartitionRef) (domain.Watermarks, error)
 
 	// WatermarksMany returns the bounds of each partition named, in the
 	// order named. A partition that is not there has its error in its
 	// place, and the others are still told of.
-	WatermarksMany(ctx context.Context, refs []PartitionRef) ([]PartitionWatermark, error)
+	WatermarksMany(ctx context.Context, refs []domain.PartitionRef) ([]domain.PartitionWatermark, error)
 
 	// OffsetForTimestamp returns the offset and timestamp of the first
 	// record whose timestamp is at or after timestamp, so that every record
 	// before the offset is older than it. found is false when no record is.
-	OffsetForTimestamp(ctx context.Context, ref PartitionRef, timestamp int64) (offset, at int64, found bool, err error)
+	OffsetForTimestamp(ctx context.Context, ref domain.PartitionRef, timestamp int64) (offset, at int64, found bool, err error)
 
 	// MaxTimestamp returns the offset of the first record with the
 	// partition's latest timestamp, and that timestamp. found is false
 	// when the log is empty.
-	MaxTimestamp(ctx context.Context, ref PartitionRef) (offset int64, timestamp int64, found bool, err error)
+	MaxTimestamp(ctx context.Context, ref domain.PartitionRef) (offset int64, timestamp int64, found bool, err error)
 
 	// Truncate removes every record with an offset below newLogStart,
 	// which becomes the log start offset unless it is at or below the
 	// current one, in which case nothing changes. newLogStart must not be
 	// negative and may be at most the log end offset, or Truncate fails
 	// with errors.OffsetOutOfRange. The log end offset does not move.
-	Truncate(ctx context.Context, ref PartitionRef, newLogStart int64) (Watermarks, error)
+	Truncate(ctx context.Context, ref domain.PartitionRef, newLogStart int64) (domain.Watermarks, error)
 
 	// Replace swaps every batch that starts at an offset from from, up to
 	// but not including to, for the given batches. The log end offset does
@@ -96,7 +77,7 @@ type LogStore interface {
 	// A backend that keeps the batches past the call copies them, as
 	// Append does: what the caller does with them afterwards is of no
 	// consequence.
-	Replace(ctx context.Context, ref PartitionRef, from, to int64, batches []*record.Batch) error
+	Replace(ctx context.Context, ref domain.PartitionRef, from, to int64, batches []*record.Batch) error
 }
 
 // ErrClosed is what a backend returns from a call made after Close.

@@ -5,24 +5,25 @@ import (
 	"math"
 	"testing"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 )
 
 // append is CheckSequence followed by Advance, as a backend does for a batch.
-func appendBatch(state *ProducerState, epoch int16, first, last int32) error {
+func appendBatch(state *domain.ProducerState, epoch int16, first, last int32) error {
 	decision, _, err := state.CheckSequence(epoch, first, last)
 	if err != nil {
 		return err
 	}
-	if decision == DuplicateSequence {
+	if decision == domain.DuplicateSequence {
 		return stderrors.New("duplicate")
 	}
-	state.Advance(epoch, RecentBatch{FirstSequence: first, LastSequence: last})
+	state.Advance(epoch, domain.RecentBatch{FirstSequence: first, LastSequence: last})
 	return nil
 }
 
 func TestProducerStateSequence(t *testing.T) {
-	state := NewProducerState()
+	state := domain.NewProducerState()
 
 	// A new producer starts at zero.
 	if err := appendBatch(state, 0, 1, 1); !stderrors.Is(err, errors.OutOfOrderSequence) {
@@ -49,7 +50,7 @@ func TestProducerStateSequence(t *testing.T) {
 }
 
 func TestProducerStateRemembersFiveBatches(t *testing.T) {
-	state := NewProducerState()
+	state := domain.NewProducerState()
 	// Batches of two records from sequence 0: the last five start at 2, 4,
 	// 6, 8 and 10.
 	for i := range 6 {
@@ -57,22 +58,22 @@ func TestProducerStateRemembersFiveBatches(t *testing.T) {
 			t.Fatalf("batch %d: %v", i, err)
 		}
 	}
-	if len(state.Recent) != MaxRecentBatches {
-		t.Fatalf("the state remembers %d batches, want %d", len(state.Recent), MaxRecentBatches)
+	if len(state.Recent) != domain.MaxRecentBatches {
+		t.Fatalf("the state remembers %d batches, want %d", len(state.Recent), domain.MaxRecentBatches)
 	}
-	for first, want := range map[int32]SequenceDecision{0: 0, 2: DuplicateSequence, 10: DuplicateSequence, 12: AppendSequence} {
+	for first, want := range map[int32]domain.SequenceDecision{0: 0, 2: domain.DuplicateSequence, 10: domain.DuplicateSequence, 12: domain.AppendSequence} {
 		decision, _, err := state.CheckSequence(0, first, first+1)
 		if decision != want {
 			t.Errorf("sequence %d: decision %d, err %v; want %d", first, decision, err, want)
 		}
 	}
-	if decision, _, _ := state.CheckSequence(0, 12, 13); decision != AppendSequence {
-		t.Errorf("the next batch in sequence: decision %d, want AppendSequence", decision)
+	if decision, _, _ := state.CheckSequence(0, 12, 13); decision != domain.AppendSequence {
+		t.Errorf("the next batch in sequence: decision %d, want domain.AppendSequence", decision)
 	}
 }
 
 func TestProducerStateEpochs(t *testing.T) {
-	state := NewProducerState()
+	state := domain.NewProducerState()
 	if err := appendBatch(state, 3, 0, 1); err != nil {
 		t.Fatalf("first batch: %v", err)
 	}
@@ -103,7 +104,7 @@ func TestProducerStateSequenceWrapsAround(t *testing.T) {
 	// The sequence is an int32 that wraps. A backend cannot be driven to
 	// the end of the range through the port, so the rule is tested here.
 	near := int32(math.MaxInt32) - 1
-	state := &ProducerState{Epoch: 0, LastSequence: near - 1}
+	state := &domain.ProducerState{Epoch: 0, LastSequence: near - 1}
 	if err := appendBatch(state, 0, near, near+2); err != nil { // ends at math.MinInt32
 		t.Fatalf("the batch that crosses the largest int32: %v", err)
 	}
@@ -121,11 +122,11 @@ func TestProducerStateSequenceWrapsAround(t *testing.T) {
 }
 
 func TestProducerStateCloneAndLatestOffset(t *testing.T) {
-	if got := NewProducerState().LatestOffset(); got != -1 {
+	if got := domain.NewProducerState().LatestOffset(); got != -1 {
 		t.Errorf("LatestOffset of an empty state = %d, want -1", got)
 	}
-	state := NewProducerState()
-	state.Advance(0, RecentBatch{FirstSequence: 0, LastSequence: 1, BaseOffset: 40, LogEndOffset: 42})
+	state := domain.NewProducerState()
+	state.Advance(0, domain.RecentBatch{FirstSequence: 0, LastSequence: 1, BaseOffset: 40, LogEndOffset: 42})
 	clone := state.Clone()
 	if clone.LatestOffset() != 40 {
 		t.Errorf("LatestOffset = %d, want 40", clone.LatestOffset())
@@ -138,9 +139,9 @@ func TestProducerStateCloneAndLatestOffset(t *testing.T) {
 }
 
 func TestStreamID(t *testing.T) {
-	id := NewStreamID()
+	id := domain.NewID()
 	if id.IsZero() {
-		t.Fatal("NewStreamID returned the zero ID")
+		t.Fatal("domain.NewID returned the zero ID")
 	}
 	// It reads as a random UUID: version 4, variant 10.
 	if id[6]&0xf0 != 0x40 || id[8]&0xc0 != 0x80 {
@@ -149,15 +150,15 @@ func TestStreamID(t *testing.T) {
 	if len(id.String()) != 36 || id.String()[8] != '-' || id.String()[13] != '-' || id.String()[18] != '-' || id.String()[23] != '-' {
 		t.Errorf("%s is not in the 8-4-4-4-12 form", id)
 	}
-	seen := map[StreamID]struct{}{}
+	seen := map[domain.ID]struct{}{}
 	for range 1000 {
-		next := NewStreamID()
+		next := domain.NewID()
 		if _, dup := seen[next]; dup {
 			t.Fatalf("%s was generated twice", next)
 		}
 		seen[next] = struct{}{}
 	}
-	if !(StreamID{}).IsZero() {
+	if !(domain.ID{}).IsZero() {
 		t.Error("the zero ID does not report itself as zero")
 	}
 }

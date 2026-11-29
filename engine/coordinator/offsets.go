@@ -3,6 +3,7 @@ package coordinator
 import (
 	"context"
 	stderrors "errors"
+	"github.com/riverpondlabs/riverstream/domain"
 	"time"
 	"unicode/utf8"
 
@@ -25,7 +26,7 @@ type CommitRequest struct {
 // CommitResult is the answer for one position: which partition, and why it
 // was not committed.
 type CommitResult struct {
-	Partition store.PartitionRef
+	Partition domain.PartitionRef
 	// Err is why the position was not committed. It is nil when it was.
 	Err error
 }
@@ -108,10 +109,10 @@ func (c *Coordinator) Commit(ctx context.Context, req CommitRequest) []CommitRes
 // it returns each of them, with Offset -1 where the group committed nothing;
 // with none, every position the group has. A group that never committed has
 // no positions, and that is not an error.
-func (c *Coordinator) FetchOffsets(ctx context.Context, group string, partitions []store.PartitionRef) (map[store.PartitionRef]store.CommittedOffset, error) {
+func (c *Coordinator) FetchOffsets(ctx context.Context, group string, partitions []domain.PartitionRef) (map[domain.PartitionRef]store.CommittedOffset, error) {
 	committed, err := c.offsets.FetchOffsets(ctx, group, partitions)
 	if stderrors.Is(err, errors.UnknownGroup) {
-		committed = make(map[store.PartitionRef]store.CommittedOffset, len(partitions))
+		committed = make(map[domain.PartitionRef]store.CommittedOffset, len(partitions))
 		for _, ref := range partitions {
 			committed[ref] = store.Uncommitted()
 		}

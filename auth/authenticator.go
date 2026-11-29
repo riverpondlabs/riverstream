@@ -5,7 +5,6 @@ import (
 	stderrors "errors"
 	"fmt"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/errors"
@@ -37,7 +36,7 @@ type authenticator struct {
 	creds      store.PrincipalStore
 	delay      time.Duration
 	// decoys returns the stand-in credentials for users there are none of,
-	// made the first time one is wanted.
+	// made when the authenticator is made.
 	decoys func() map[string]Credential
 }
 
@@ -63,20 +62,22 @@ func New(cfg Config) (Authenticator, error) {
 	if delay == 0 {
 		delay = defaultFailureDelay
 	}
-	a := &authenticator{mechanisms: mechanisms, creds: cfg.Credentials, delay: delay}
-	a.decoys = sync.OnceValue(func() map[string]Credential {
-		made := map[string]Credential{}
-		for _, m := range []string{Plain, ScramSHA512} {
-			// The stand-in needs a password like any credential. It
-			// is nobody's: it is never matched, only checked against.
-			cred, err := newCredential(m, decoyPassword, []byte(decoySalt), DefaultIterations)
-			if err != nil {
-				panic(err) // the mechanism and the salt are the package's own
-			}
-			made[m] = cred
+	made := map[string]Credential{}
+	for _, m := range []string{Plain, ScramSHA512} {
+		// The stand-in needs a password like any credential. It is
+		// nobody's: it is never matched, only checked against.
+		cred, err := newCredential(m, decoyPassword, []byte(decoySalt), DefaultIterations)
+		if err != nil {
+			panic(err) // the mechanism and the salt are the package's own
 		}
-		return made
-	})
+		made[m] = cred
+	}
+	a := &authenticator{
+		mechanisms: mechanisms,
+		creds:      cfg.Credentials,
+		delay:      delay,
+		decoys:     func() map[string]Credential { return made },
+	}
 	return a, nil
 }
 

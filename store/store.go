@@ -17,8 +17,6 @@ type Store interface {
 	// Ping reports whether the backend can serve requests. The broker
 	// calls it before it starts listening.
 	Ping(ctx context.Context) error
-	// Capabilities says which optional interfaces the backend implements.
-	Capabilities() Capabilities
 	// Close releases the backend's resources. A call that is in flight when
 	// Close returns may fail.
 	Close() error
@@ -34,9 +32,9 @@ type Capabilities struct {
 	Location bool
 }
 
-// CapabilitiesOf reports the optional interfaces a backend implements. A
-// backend's own Capabilities method must say the same; storetest holds it to
-// that, so the two cannot drift apart in silence.
+// CapabilitiesOf reports the optional interfaces a backend implements. It is
+// the one answer the broker and the contract suite both use, so a backend
+// cannot claim a feature it does not have.
 func CapabilitiesOf(s Store) Capabilities {
 	_, principals := s.(PrincipalStore)
 	_, location := s.(LocationStore)

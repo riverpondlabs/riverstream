@@ -4,25 +4,25 @@ import (
 	"context"
 	"database/sql"
 	stderrors "errors"
+	"github.com/riverpondlabs/riverstream/domain"
 	"strings"
 
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
-	"github.com/riverpondlabs/riverstream/store"
 )
 
 // Append appends batches to a partition.
-func (b *Backend) Append(ctx context.Context, ref store.PartitionRef, batches []*record.Batch) (store.AppendResult, error) {
-	return write(ctx, b, func(tx *sql.Tx) (store.AppendResult, error) {
+func (b *Backend) Append(ctx context.Context, ref domain.PartitionRef, batches []*record.Batch) (domain.AppendResult, error) {
+	return write(ctx, b, func(tx *sql.Tx) (domain.AppendResult, error) {
 		p, err := partition(ctx, tx, ref)
 		if err != nil {
-			return store.AppendResult{}, err
+			return domain.AppendResult{}, err
 		}
-		check, err := store.CheckAppend(p.LogEndOffset, batches, func(producerID int64) (*store.ProducerState, error) {
+		check, err := domain.CheckAppend(p.LogEndOffset, batches, func(producerID int64) (*domain.ProducerState, error) {
 			return loadProducer(ctx, tx, p.streamID, ref.Partition, producerID)
 		})
 		if err != nil {
-			return store.AppendResult{}, err
+			return domain.AppendResult{}, err
 		}
 		result := check.Result(p.LogStartOffset)
 		if check.Duplicate != nil {
@@ -35,19 +35,19 @@ func (b *Backend) Append(ctx context.Context, ref store.PartitionRef, batches []
 			if err := run(ctx, tx, `
 				insert into batches (stream_id, partition, first_offset, last_offset, max_timestamp, size_bytes, data)
 				values (?, ?, ?, ?, ?, ?, ?)`, p.streamID, ref.Partition, batch.BaseOffset(), batch.LastOffset(), batch.MaxTimestamp(), batch.Size(), batch.Bytes()); err != nil {
-				return store.AppendResult{}, err
+				return domain.AppendResult{}, err
 			}
 			added += int64(batch.Size())
 		}
 		for producerID, state := range check.States {
 			if err := saveProducer(ctx, tx, p.streamID, ref.Partition, producerID, state); err != nil {
-				return store.AppendResult{}, err
+				return domain.AppendResult{}, err
 			}
 		}
 		if err := run(ctx, tx, `
 			update stream_partitions set log_end_offset = ?, size_bytes = size_bytes + ?
 			where stream_id = ? and partition = ?`, check.Next, added, p.streamID, ref.Partition); err != nil {
-			return store.AppendResult{}, err
+			return domain.AppendResult{}, err
 		}
 		return result, nil
 	})
@@ -90,16 +90,16 @@ func recordsOf(raw []byte, first int64) ([]record.Record, error) {
 }
 
 // Read returns whole batches from a partition.
-func (b *Backend) Read(ctx context.Context, ref store.PartitionRef, offset int64, limit store.ReadLimit) (store.PartitionData, error) {
-	return read(ctx, b, func(tx *sql.Tx) (store.PartitionData, error) {
+func (b *Backend) Read(ctx context.Context, ref domain.PartitionRef, offset int64, limit domain.ReadLimit) (domain.PartitionData, error) {
+	return read(ctx, b, func(tx *sql.Tx) (domain.PartitionData, error) {
 		p, err := partition(ctx, tx, ref)
 		if err != nil {
-			return store.PartitionData{}, err
+			return domain.PartitionData{}, err
 		}
 		if offset < p.LogStartOffset || offset > p.LogEndOffset {
-			return store.PartitionData{}, errors.New(errors.OffsetOutOfRange, "offset %d is outside the log, which runs from %d to %d", offset, p.LogStartOffset, p.LogEndOffset)
+			return domain.PartitionData{}, errors.New(errors.OffsetOutOfRange, "offset %d is outside the log, which runs from %d to %d", offset, p.LogStartOffset, p.LogEndOffset)
 		}
-		data := store.PartitionData{Watermarks: p.Watermarks}
+		data := domain.PartitionData{Watermarks: p.Watermarks}
 		if offset == p.LogEndOffset {
 			return data, nil
 		}
@@ -111,7 +111,7 @@ func (b *Backend) Read(ctx context.Context, ref store.PartitionRef, offset int64
 			where stream_id = ? and partition = ? and last_offset >= ?
 			order by first_offset`, p.streamID, ref.Partition, offset)
 		if err != nil {
-			return store.PartitionData{}, wrap(err)
+			return domain.PartitionData{}, wrap(err)
 		}
 		defer closeRows(rows)
 		size := 0
@@ -119,7 +119,7 @@ func (b *Backend) Read(ctx context.Context, ref store.PartitionRef, offset int64
 			var first, last, sizeBytes int64
 			var raw []byte
 			if err := rows.Scan(&first, &last, &sizeBytes, &raw); err != nil {
-				return store.PartitionData{}, wrap(err)
+				return domain.PartitionData{}, wrap(err)
 			}
 			// A batch is returned whole or not at all. One that does
 			// not fit is left for the next read, unless it is the first
@@ -129,7 +129,7 @@ func (b *Backend) Read(ctx context.Context, ref store.PartitionRef, offset int64
 			}
 			batch, err := storedBatch(raw, first, last)
 			if err != nil {
-				return store.PartitionData{}, err
+				return domain.PartitionData{}, err
 			}
 			data.Batches = append(data.Batches, batch)
 			size += int(sizeBytes)
@@ -142,8 +142,8 @@ func (b *Backend) Read(ctx context.Context, ref store.PartitionRef, offset int64
 }
 
 // Watermarks returns a partition's watermarks.
-func (b *Backend) Watermarks(ctx context.Context, ref store.PartitionRef) (store.Watermarks, error) {
-	return read(ctx, b, func(tx *sql.Tx) (store.Watermarks, error) {
+func (b *Backend) Watermarks(ctx context.Context, ref domain.PartitionRef) (domain.Watermarks, error) {
+	return read(ctx, b, func(tx *sql.Tx) (domain.Watermarks, error) {
 		p, err := partition(ctx, tx, ref)
 		return p.Watermarks, err
 	})
@@ -151,16 +151,16 @@ func (b *Backend) Watermarks(ctx context.Context, ref store.PartitionRef) (store
 
 // WatermarksMany returns the watermarks of each partition named, in one read
 // transaction and one query at a time.
-func (b *Backend) WatermarksMany(ctx context.Context, refs []store.PartitionRef) ([]store.PartitionWatermark, error) {
+func (b *Backend) WatermarksMany(ctx context.Context, refs []domain.PartitionRef) ([]domain.PartitionWatermark, error) {
 	if len(refs) == 0 {
-		return []store.PartitionWatermark{}, nil
+		return []domain.PartitionWatermark{}, nil
 	}
-	return read(ctx, b, func(tx *sql.Tx) ([]store.PartitionWatermark, error) {
-		out := make([]store.PartitionWatermark, len(refs))
+	return read(ctx, b, func(tx *sql.Tx) ([]domain.PartitionWatermark, error) {
+		out := make([]domain.PartitionWatermark, len(refs))
 		for i, ref := range refs {
 			out[i].Ref = ref
 		}
-		byRef := make(map[store.PartitionRef][]int, len(refs))
+		byRef := make(map[domain.PartitionRef][]int, len(refs))
 		for i, ref := range refs {
 			byRef[ref] = append(byRef[ref], i)
 		}
@@ -195,7 +195,7 @@ func (b *Backend) WatermarksMany(ctx context.Context, refs []store.PartitionRef)
 					_ = rows.Close()
 					return nil, wrap(err)
 				}
-				ref := store.PartitionRef{Stream: name, Partition: number}
+				ref := domain.PartitionRef{Stream: name, Partition: number}
 				for _, i := range byRef[ref] {
 					switch {
 					case !streamName.Valid:
@@ -203,7 +203,7 @@ func (b *Backend) WatermarksMany(ctx context.Context, refs []store.PartitionRef)
 					case !startOffset.Valid:
 						out[i].Err = errors.New(errors.UnknownPartition, "partition %d of stream %q", number, name)
 					default:
-						out[i].Watermarks = store.Watermarks{
+						out[i].Watermarks = domain.Watermarks{
 							LogStartOffset: startOffset.Int64,
 							LogEndOffset:   endOffset.Int64,
 							SizeBytes:      size.Int64,
@@ -229,7 +229,7 @@ type offsetFound struct {
 }
 
 // OffsetForTimestamp returns the first record at or after a timestamp.
-func (b *Backend) OffsetForTimestamp(ctx context.Context, ref store.PartitionRef, timestamp int64) (int64, int64, bool, error) {
+func (b *Backend) OffsetForTimestamp(ctx context.Context, ref domain.PartitionRef, timestamp int64) (int64, int64, bool, error) {
 	found, err := read(ctx, b, func(tx *sql.Tx) (offsetFound, error) {
 		p, err := partition(ctx, tx, ref)
 		if err != nil {
@@ -278,7 +278,7 @@ type latestRecord struct {
 
 // MaxTimestamp returns the first record with the partition's latest
 // timestamp.
-func (b *Backend) MaxTimestamp(ctx context.Context, ref store.PartitionRef) (int64, int64, bool, error) {
+func (b *Backend) MaxTimestamp(ctx context.Context, ref domain.PartitionRef) (int64, int64, bool, error) {
 	latest, err := read(ctx, b, func(tx *sql.Tx) (latestRecord, error) {
 		p, err := partition(ctx, tx, ref)
 		if err != nil {
@@ -315,39 +315,39 @@ func (b *Backend) MaxTimestamp(ctx context.Context, ref store.PartitionRef) (int
 }
 
 // Truncate removes the records below an offset.
-func (b *Backend) Truncate(ctx context.Context, ref store.PartitionRef, newLogStart int64) (store.Watermarks, error) {
-	return write(ctx, b, func(tx *sql.Tx) (store.Watermarks, error) {
+func (b *Backend) Truncate(ctx context.Context, ref domain.PartitionRef, newLogStart int64) (domain.Watermarks, error) {
+	return write(ctx, b, func(tx *sql.Tx) (domain.Watermarks, error) {
 		p, err := partition(ctx, tx, ref)
 		if err != nil {
-			return store.Watermarks{}, err
+			return domain.Watermarks{}, err
 		}
 		if newLogStart < 0 || newLogStart > p.LogEndOffset {
-			return store.Watermarks{}, errors.New(errors.OffsetOutOfRange, "log start offset %d is outside the log, which ends at %d", newLogStart, p.LogEndOffset)
+			return domain.Watermarks{}, errors.New(errors.OffsetOutOfRange, "log start offset %d is outside the log, which ends at %d", newLogStart, p.LogEndOffset)
 		}
 		removed, err := deleteBatches(ctx, tx, p.streamID, ref.Partition, `last_offset < ?`, newLogStart)
 		if err != nil {
-			return store.Watermarks{}, err
+			return domain.Watermarks{}, err
 		}
 		// The cut may fall inside the first batch after it, which is then
 		// kept from where the log starts, so that no batch holds a record
 		// below it.
 		cut, err := cutBatch(ctx, tx, p.streamID, ref.Partition, newLogStart)
 		if err != nil {
-			return store.Watermarks{}, err
+			return domain.Watermarks{}, err
 		}
 		removed += cut
 		// The idempotent producers whose every batch is gone are
 		// forgotten with them.
 		if err := run(ctx, tx, `delete from producers where stream_id = ? and partition = ? and latest_offset < ?`, p.streamID, ref.Partition, newLogStart); err != nil {
-			return store.Watermarks{}, err
+			return domain.Watermarks{}, err
 		}
 		start := max(p.LogStartOffset, newLogStart)
 		if err := run(ctx, tx, `
 			update stream_partitions set log_start_offset = ?, size_bytes = size_bytes - ?
 			where stream_id = ? and partition = ?`, start, removed, p.streamID, ref.Partition); err != nil {
-			return store.Watermarks{}, err
+			return domain.Watermarks{}, err
 		}
-		return store.Watermarks{LogStartOffset: start, LogEndOffset: p.LogEndOffset, SizeBytes: p.SizeBytes - removed}, nil
+		return domain.Watermarks{LogStartOffset: start, LogEndOffset: p.LogEndOffset, SizeBytes: p.SizeBytes - removed}, nil
 	})
 }
 
@@ -385,7 +385,7 @@ func cutBatch(ctx context.Context, tx *sql.Tx, streamID int64, partition int32, 
 }
 
 // Replace swaps a range of batches for others.
-func (b *Backend) Replace(ctx context.Context, ref store.PartitionRef, from, to int64, batches []*record.Batch) error {
+func (b *Backend) Replace(ctx context.Context, ref domain.PartitionRef, from, to int64, batches []*record.Batch) error {
 	return update(ctx, b, func(tx *sql.Tx) error {
 		p, err := partition(ctx, tx, ref)
 		if err != nil {

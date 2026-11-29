@@ -18,6 +18,8 @@ import (
 // hold nothing up but the storage's answer to a ping.
 const (
 	healthPath  = "/healthz"
+	livePath    = "/livez"
+	readyPath   = "/readyz"
 	statsPath   = "/stats"
 	metricsPath = "/metrics"
 )
@@ -26,6 +28,8 @@ const (
 func (b *Broker) adminHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+healthPath, b.serveHealth)
+	mux.HandleFunc("GET "+livePath, b.serveLive)
+	mux.HandleFunc("GET "+readyPath, b.serveHealth)
 	mux.HandleFunc("GET "+statsPath, b.serveStats)
 	mux.HandleFunc("GET "+metricsPath, b.serveMetrics)
 	if b.cfg.Admin.Token == "" {
@@ -72,7 +76,15 @@ func loopbackAddr(addr string) bool {
 	return ip.IsLoopback()
 }
 
-// serveHealth says whether the broker can serve: its storage answers.
+// serveLive says the process is up. It asks nothing of the storage, so a
+// supervisor can tell a live broker from a ready one.
+func (b *Broker) serveLive(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte("ok\n"))
+}
+
+// serveHealth says whether the broker can serve: its storage answers. It is
+// the readiness check, and the older name for it.
 func (b *Broker) serveHealth(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -105,15 +117,14 @@ type listenerStat struct {
 // stats are the broker as it stands: what it is, what it serves, and what it
 // holds.
 type stats struct {
-	Version       string         `json:"version"`
-	ClusterID     string         `json:"cluster_id"`
-	NodeID        int32          `json:"node_id"`
-	Storage       string         `json:"storage"`
-	UptimeSeconds float64        `json:"uptime_seconds"`
-	Listeners     []listenerStat `json:"listeners"`
-	Streams       int            `json:"streams"`
-	Partitions    int32          `json:"partitions"`
-	Groups        int            `json:"groups"`
+	Version    string         `json:"version"`
+	ClusterID  string         `json:"cluster_id"`
+	NodeID     int32          `json:"node_id"`
+	Storage    string         `json:"storage"`
+	Listeners  []listenerStat `json:"listeners"`
+	Streams    int            `json:"streams"`
+	Partitions int32          `json:"partitions"`
+	Groups     int            `json:"groups"`
 	metrics.Stats
 }
 
@@ -122,12 +133,11 @@ func (b *Broker) serveStats(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	out := stats{
-		Version:       VersionString(),
-		ClusterID:     b.clusterID,
-		NodeID:        b.cfg.nodeID(),
-		Storage:       b.cfg.Storage.URL,
-		UptimeSeconds: b.metrics.Uptime().Seconds(),
-		Stats:         b.metrics.Snapshot(),
+		Version:   VersionString(),
+		ClusterID: b.clusterID,
+		NodeID:    b.cfg.nodeID(),
+		Storage:   b.cfg.Storage.URL,
+		Stats:     b.metrics.Snapshot(),
 	}
 	for _, l := range b.listeners {
 		out.Listeners = append(out.Listeners, listenerStat{Name: l.cfg.Name, Protocol: l.cfg.Protocol, Addr: l.addr, TLS: l.cfg.TLS != nil, Auth: l.cfg.Auth != nil})

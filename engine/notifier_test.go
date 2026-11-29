@@ -1,9 +1,8 @@
 package engine
 
 import (
+	"github.com/riverpondlabs/riverstream/domain"
 	"testing"
-
-	"github.com/riverpondlabs/riverstream/store"
 )
 
 // TestNotifierKeepsAChannelWhileReadersWait has the channel a partition's
@@ -11,7 +10,7 @@ import (
 // up, so that a partition nobody reads holds no entry.
 func TestNotifierKeepsAChannelWhileReadersWait(t *testing.T) {
 	n := newNotifier()
-	ref := store.PartitionRef{Stream: "orders", Partition: 0}
+	ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 
 	first, giveFirst := n.wait(ref)
 	second, giveSecond := n.wait(ref)
@@ -47,7 +46,7 @@ func TestNotifierKeepsAChannelWhileReadersWait(t *testing.T) {
 // after the wake takes nothing else with it.
 func TestNotifierWakeClosesWhatReadersWaitOn(t *testing.T) {
 	n := newNotifier()
-	ref := store.PartitionRef{Stream: "orders", Partition: 0}
+	ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 
 	ch, give := n.wait(ref)
 	n.wake(ref)

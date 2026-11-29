@@ -3,6 +3,7 @@ package storetest
 import (
 	"bytes"
 	"context"
+	"github.com/riverpondlabs/riverstream/domain"
 	"slices"
 	"strconv"
 	"testing"
@@ -34,7 +35,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("AppendAndReadBack", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		b1, b2, b3 := batch(t, 3, 1), batch(t, 2, 2), batch(t, 4, 3)
 		original := bytes.Clone(b1.Bytes())
 
@@ -63,7 +64,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 			t.Errorf("the second batch's records are %+v, want offsets 3 and 4 from timestamp 1000", records)
 		}
 
-		want := store.Watermarks{LogStartOffset: 0, LogEndOffset: 9, SizeBytes: sizes(b1, b2, b3)}
+		want := domain.Watermarks{LogStartOffset: 0, LogEndOffset: 9, SizeBytes: sizes(b1, b2, b3)}
 		if data.Watermarks != want {
 			t.Errorf("Read returned watermarks %+v, want %+v", data.Watermarks, want)
 		}
@@ -77,8 +78,8 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("WatermarksMany", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		mustAppend(ctx, t, s, store.PartitionRef{Stream: "orders", Partition: 0}, batch(t, 2, 1))
-		refs := []store.PartitionRef{
+		mustAppend(ctx, t, s, domain.PartitionRef{Stream: "orders", Partition: 0}, batch(t, 2, 1))
+		refs := []domain.PartitionRef{
 			{Stream: "orders", Partition: 0},
 			{Stream: "orders", Partition: 1},
 			{Stream: "orders", Partition: 0},
@@ -90,7 +91,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 			t.Fatalf("WatermarksMany returned %d partitions, want %d", len(told), len(refs))
 		}
 		if told[0].Err != nil || told[0].Watermarks.LogEndOffset != 2 ||
-			told[1].Err != nil || told[1].Watermarks != (store.Watermarks{}) ||
+			told[1].Err != nil || told[1].Watermarks != (domain.Watermarks{}) ||
 			told[2].Err != nil || told[2].Watermarks.LogEndOffset != 2 {
 			t.Errorf("the known partitions are %+v", told)
 		}
@@ -102,7 +103,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("AppendKeepsWhatWasParsed", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		built := batch(t, 3, 7)
 		buffer := bytes.Clone(built.Bytes())
 		parsed, err := record.Parse(buffer)
@@ -122,7 +123,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("PartitionsCountIndependently", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		p0, p2 := store.PartitionRef{Stream: "orders", Partition: 0}, store.PartitionRef{Stream: "orders", Partition: 2}
+		p0, p2 := domain.PartitionRef{Stream: "orders", Partition: 0}, domain.PartitionRef{Stream: "orders", Partition: 2}
 		mustAppend(ctx, t, s, p0, batch(t, 3, 1))
 		checkAppend(t, mustAppend(ctx, t, s, p2, batch(t, 1, 2)), appendResult{base: 0, logEnd: 1})
 		checkAppend(t, mustAppend(ctx, t, s, p2, batch(t, 2, 2)), appendResult{base: 1, logEnd: 3})
@@ -134,9 +135,9 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 		if got, want := offsets(data), []int64{0, 1}; !slices.Equal(got, want) || data.LogEndOffset != 3 {
 			t.Errorf("partition 2 holds batches at %v with log end %d, want %v and 3", got, data.LogEndOffset, want)
 		}
-		watermarks, err := s.Watermarks(ctx, store.PartitionRef{Stream: "orders", Partition: 1})
+		watermarks, err := s.Watermarks(ctx, domain.PartitionRef{Stream: "orders", Partition: 1})
 		wantNoError(t, err)
-		if watermarks != (store.Watermarks{}) {
+		if watermarks != (domain.Watermarks{}) {
 			t.Errorf("partition 1 has watermarks %+v, want all zero", watermarks)
 		}
 	})
@@ -144,7 +145,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("AppendSeveralBatchesAtOnce", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		b1, b2 := batch(t, 3, 1), batch(t, 2, 2)
 
 		checkAppend(t, mustAppend(ctx, t, s, ref, b1, b2), appendResult{base: 0, logEnd: 5})
@@ -166,7 +167,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("ReadStartsWhereAsked", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		mustAppend(ctx, t, s, ref, batch(t, 3, 1))
 		mustAppend(ctx, t, s, ref, batch(t, 2, 2))
 		mustAppend(ctx, t, s, ref, batch(t, 4, 3))
@@ -200,7 +201,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("ReadOutsideTheLog", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		mustAppend(ctx, t, s, ref, batch(t, 3, 1))
 		mustAppend(ctx, t, s, ref, batch(t, 2, 2))
 		mustAppend(ctx, t, s, ref, batch(t, 4, 3))
@@ -208,7 +209,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 		wantNoError(t, err)
 
 		for _, offset := range []int64{-1, 2, 10} {
-			_, err := s.Read(ctx, ref, offset, store.ReadLimit{MaxBytes: 1 << 20})
+			_, err := s.Read(ctx, ref, offset, domain.ReadLimit{MaxBytes: 1 << 20})
 			wantCode(t, err, errors.OffsetOutOfRange)
 		}
 	})
@@ -216,7 +217,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("ReadLimit", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		b1, b2, b3 := batch(t, 3, 1), batch(t, 2, 2), batch(t, 4, 3)
 		mustAppend(ctx, t, s, ref, b1)
 		mustAppend(ctx, t, s, ref, b2)
@@ -226,20 +227,20 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 		cases := []struct {
 			name   string
 			offset int64
-			limit  store.ReadLimit
+			limit  domain.ReadLimit
 			want   []int64
 		}{
-			{"generous", 0, store.ReadLimit{MaxBytes: 1 << 20}, []int64{0, 3, 5}},
-			{"exactly two batches", 0, store.ReadLimit{MaxBytes: two}, []int64{0, 3}},
-			{"a byte short of two batches", 0, store.ReadLimit{MaxBytes: two - 1}, []int64{0}},
-			{"a byte past two batches, which is not enough for a third", 0, store.ReadLimit{MaxBytes: two + 1}, []int64{0, 3}},
-			{"short of the first batch", 0, store.ReadLimit{MaxBytes: b1.Size() - 1}, nil},
-			{"nothing", 0, store.ReadLimit{}, nil},
-			{"one byte", 0, store.ReadLimit{MaxBytes: 1}, nil},
-			{"the first batch however large", 0, store.ReadLimit{MaxBytes: 1, MinOneBatch: true}, []int64{0}},
-			{"the first batch with no budget", 0, store.ReadLimit{MinOneBatch: true}, []int64{0}},
-			{"the first batch of a later start", 3, store.ReadLimit{MaxBytes: 1, MinOneBatch: true}, []int64{3}},
-			{"no second batch when the first uses the budget", 0, store.ReadLimit{MaxBytes: b1.Size() + 1, MinOneBatch: true}, []int64{0}},
+			{"generous", 0, domain.ReadLimit{MaxBytes: 1 << 20}, []int64{0, 3, 5}},
+			{"exactly two batches", 0, domain.ReadLimit{MaxBytes: two}, []int64{0, 3}},
+			{"a byte short of two batches", 0, domain.ReadLimit{MaxBytes: two - 1}, []int64{0}},
+			{"a byte past two batches, which is not enough for a third", 0, domain.ReadLimit{MaxBytes: two + 1}, []int64{0, 3}},
+			{"short of the first batch", 0, domain.ReadLimit{MaxBytes: b1.Size() - 1}, nil},
+			{"nothing", 0, domain.ReadLimit{}, nil},
+			{"one byte", 0, domain.ReadLimit{MaxBytes: 1}, nil},
+			{"the first batch however large", 0, domain.ReadLimit{MaxBytes: 1, MinOneBatch: true}, []int64{0}},
+			{"the first batch with no budget", 0, domain.ReadLimit{MinOneBatch: true}, []int64{0}},
+			{"the first batch of a later start", 3, domain.ReadLimit{MaxBytes: 1, MinOneBatch: true}, []int64{3}},
+			{"no second batch when the first uses the budget", 0, domain.ReadLimit{MaxBytes: b1.Size() + 1, MinOneBatch: true}, []int64{0}},
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
@@ -256,41 +257,41 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
 		b := batch(t, 1, 1)
-		missing := store.PartitionRef{Stream: "missing", Partition: 0}
+		missing := domain.PartitionRef{Stream: "missing", Partition: 0}
 		calls := []struct {
 			name string
-			call func(ref store.PartitionRef) error
+			call func(ref domain.PartitionRef) error
 		}{
-			{"Append", func(ref store.PartitionRef) error {
+			{"Append", func(ref domain.PartitionRef) error {
 				_, err := s.Append(ctx, ref, []*record.Batch{b})
 				return err
 			}},
-			{"Read", func(ref store.PartitionRef) error {
-				_, err := s.Read(ctx, ref, 0, store.ReadLimit{MaxBytes: 1})
+			{"Read", func(ref domain.PartitionRef) error {
+				_, err := s.Read(ctx, ref, 0, domain.ReadLimit{MaxBytes: 1})
 				return err
 			}},
-			{"Watermarks", func(ref store.PartitionRef) error { _, err := s.Watermarks(ctx, ref); return err }},
-			{"OffsetForTimestamp", func(ref store.PartitionRef) error {
+			{"Watermarks", func(ref domain.PartitionRef) error { _, err := s.Watermarks(ctx, ref); return err }},
+			{"OffsetForTimestamp", func(ref domain.PartitionRef) error {
 				_, _, _, err := s.OffsetForTimestamp(ctx, ref, 0)
 				return err
 			}},
-			{"MaxTimestamp", func(ref store.PartitionRef) error {
+			{"MaxTimestamp", func(ref domain.PartitionRef) error {
 				_, _, _, err := s.MaxTimestamp(ctx, ref)
 				return err
 			}},
-			{"Truncate", func(ref store.PartitionRef) error { _, err := s.Truncate(ctx, ref, 0); return err }},
-			{"Replace", func(ref store.PartitionRef) error { return s.Replace(ctx, ref, 0, 0, nil) }},
+			{"Truncate", func(ref domain.PartitionRef) error { _, err := s.Truncate(ctx, ref, 0); return err }},
+			{"Replace", func(ref domain.PartitionRef) error { return s.Replace(ctx, ref, 0, 0, nil) }},
 		}
 		for _, c := range calls {
 			t.Run(c.name+" on a missing stream", func(t *testing.T) { wantCode(t, c.call(missing), errors.UnknownStream) })
 			for _, partition := range []int32{3, -1} {
-				ref := store.PartitionRef{Stream: "orders", Partition: partition}
+				ref := domain.PartitionRef{Stream: "orders", Partition: partition}
 				t.Run(c.name+" on partition "+strconv.Itoa(int(partition)), func(t *testing.T) {
 					wantCode(t, c.call(ref), errors.UnknownPartition)
 				})
 			}
 		}
-		if data := read(ctx, t, s, store.PartitionRef{Stream: "orders", Partition: 0}, 0); len(data.Batches) != 0 {
+		if data := read(ctx, t, s, domain.PartitionRef{Stream: "orders", Partition: 0}, 0); len(data.Batches) != 0 {
 			t.Error("a failed append left batches behind")
 		}
 	})
@@ -298,7 +299,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("Truncate", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		b1, b2, b3 := batch(t, 3, 1), batch(t, 2, 2), batch(t, 4, 3)
 		mustAppend(ctx, t, s, ref, b1)
 		mustAppend(ctx, t, s, ref, b2)
@@ -311,7 +312,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 		watermarks, err := s.Truncate(ctx, ref, 4)
 		wantNoError(t, err)
 		kept := batchAt(t, 1001, 1, 2)
-		if want := (store.Watermarks{LogStartOffset: 4, LogEndOffset: 9, SizeBytes: sizes(kept, b3)}); watermarks != want {
+		if want := (domain.Watermarks{LogStartOffset: 4, LogEndOffset: 9, SizeBytes: sizes(kept, b3)}); watermarks != want {
 			t.Errorf("after Truncate(4): %+v, want %+v", watermarks, want)
 		}
 		data := read(ctx, t, s, ref, 4)
@@ -332,7 +333,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 		// Truncating to the log end empties the log.
 		watermarks, err = s.Truncate(ctx, ref, 9)
 		wantNoError(t, err)
-		if want := (store.Watermarks{LogStartOffset: 9, LogEndOffset: 9}); watermarks != want {
+		if want := (domain.Watermarks{LogStartOffset: 9, LogEndOffset: 9}); watermarks != want {
 			t.Errorf("after Truncate(9): %+v, want %+v", watermarks, want)
 		}
 		if data := read(ctx, t, s, ref, 9); len(data.Batches) != 0 {
@@ -351,7 +352,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("Replace", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		b1, b2, b3, b4 := batch(t, 3, 1), batch(t, 2, 2), batch(t, 4, 3), batch(t, 2, 4)
 		for _, b := range []*record.Batch{b1, b2, b3, b4} {
 			mustAppend(ctx, t, s, ref, b)
@@ -368,7 +369,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 		if got := firstValue(t, data.Batches[0]); !slices.Equal(got, []byte{9}) {
 			t.Errorf("the first replacement batch holds %v, want the record given", got)
 		}
-		want := store.Watermarks{LogStartOffset: 1, LogEndOffset: 11, SizeBytes: sizes(kept[0], kept[1], b3, b4)}
+		want := domain.Watermarks{LogStartOffset: 1, LogEndOffset: 11, SizeBytes: sizes(kept[0], kept[1], b3, b4)}
 		if data.Watermarks != want {
 			t.Errorf("after Replace watermarks are %+v, want %+v", data.Watermarks, want)
 		}
@@ -396,7 +397,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("ReplaceKeepsWhatWasParsed", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		mustAppend(ctx, t, s, ref, batch(t, 2, 1))
 		built := oneRecordAt(t, 0, 7)
 		buffer := bytes.Clone(built.Bytes())
@@ -416,7 +417,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("ReplaceRejectsABadLayout", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		mustAppend(ctx, t, s, ref, batch(t, 3, 1))
 		mustAppend(ctx, t, s, ref, batch(t, 2, 2))
 		mustAppend(ctx, t, s, ref, batch(t, 4, 3))
@@ -448,7 +449,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("TimestampLookups", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		mustAppend(ctx, t, s, ref, batchAt(t, 1000, 3, 1))
 		mustAppend(ctx, t, s, ref, batchAt(t, 2000, 2, 2))
 		mustAppend(ctx, t, s, ref, batchAt(t, 3000, 3, 3))
@@ -493,7 +494,7 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("TimestampLookupsOnAnEmptyLog", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 
 		_, _, found, err := s.OffsetForTimestamp(ctx, ref, 0)
 		wantNoError(t, err)

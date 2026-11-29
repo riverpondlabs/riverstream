@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	stderrors "errors"
+	"github.com/riverpondlabs/riverstream/domain"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -78,11 +79,11 @@ func TestDataSurvivesReopen(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 
-	stream, err := s.CreateStream(ctx, store.NewStream{Name: "orders", Partitions: 2, Config: map[string]string{"retention.ms": "60000"}})
+	stream, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 2, Config: map[string]string{"retention.ms": "60000"}})
 	if err != nil {
 		t.Fatalf("CreateStream: %v", err)
 	}
-	ref := store.PartitionRef{Stream: "orders", Partition: 0}
+	ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 	appended := []*record.Batch{batch(3, 1), batch(2, 2), idempotent(9, 0, 0, 1)}
 	for _, b := range appended {
 		if _, err := s.Append(ctx, ref, []*record.Batch{b}); err != nil {
@@ -131,7 +132,7 @@ func TestDataSurvivesReopen(t *testing.T) {
 		t.Errorf("GetStreamConfig = %v, %v; want retention.ms 60000", config, err)
 	}
 
-	data, err := reopened.Read(ctx, ref, 0, store.ReadLimit{MaxBytes: 1 << 20})
+	data, err := reopened.Read(ctx, ref, 0, domain.ReadLimit{MaxBytes: 1 << 20})
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
@@ -203,10 +204,10 @@ func TestWriteLockedByAnotherConnection(t *testing.T) {
 	}
 	defer other.Close()
 
-	if _, err := s.CreateStream(ctx, store.NewStream{Name: "orders", Partitions: 1}); err != nil {
+	if _, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1}); err != nil {
 		t.Fatalf("CreateStream: %v", err)
 	}
-	ref := store.PartitionRef{Stream: "orders", Partition: 0}
+	ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 	lock, err := other.(*Backend).writes.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatalf("begin a write on the other handle: %v", err)
@@ -225,7 +226,7 @@ func TestWriteLockedByAnotherConnection(t *testing.T) {
 		t.Errorf("Append gave up after %v, without waiting the 100ms busy timeout", waited)
 	}
 	// A reader is not held up by the write lock.
-	if _, err := s.Read(ctx, ref, 0, store.ReadLimit{MaxBytes: 1 << 20}); err != nil {
+	if _, err := s.Read(ctx, ref, 0, domain.ReadLimit{MaxBytes: 1 << 20}); err != nil {
 		t.Errorf("Read while locked: %v", err)
 	}
 	if err := lock.Rollback(); err != nil {
@@ -437,17 +438,38 @@ func mustParse(t *testing.T, rawURL string) *url.URL {
 func TestCorruptStoredBatch(t *testing.T) {
 	ctx := context.Background()
 	s := openFile(t)
-	if _, err := s.CreateStream(ctx, store.NewStream{Name: "orders", Partitions: 1}); err != nil {
+	if _, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1}); err != nil {
 		t.Fatal(err)
 	}
-	ref := store.PartitionRef{Stream: "orders", Partition: 0}
+	ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 	if _, err := s.Append(ctx, ref, []*record.Batch{batch(1, 1)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.writes.Exec(`update batches set data = x'00' where stream_id = (select seq from streams where name = 'orders')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Read(ctx, ref, 0, store.ReadLimit{MaxBytes: 1 << 20}); !stderrors.Is(err, errors.CorruptRecord) {
+	if _, err := s.Read(ctx, ref, 0, domain.ReadLimit{MaxBytes: 1 << 20}); !stderrors.Is(err, errors.CorruptRecord) {
 		t.Fatalf("Read of a corrupt batch = %v, want a corrupt record", err)
+	}
+}
+
+// A migration whose bytes changed after it was applied is refused when the
+// database is opened again, rather than running a schema the record does not
+// describe.
+func TestChangedMigrationIsRefused(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "stream.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := s.(*Backend).writes.Exec(`update schema_migrations set checksum = 'not the migration' where version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(ctx, path); !stderrors.Is(err, errors.Unsupported) {
+		t.Fatalf("Open of a database with a changed migration = %v, want unsupported", err)
 	}
 }

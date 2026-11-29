@@ -34,6 +34,27 @@ jobs:
             go test ./...
           fi
 
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Fuzz the record codec
+        run: go test -run='^$' -fuzz=FuzzParse -fuzztime=30s ./record
+
+  vuln:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: golang/govulncheck-action@v1
+        with:
+          go-package: ./...
+
   lint:
     runs-on: ubuntu-latest
     steps:

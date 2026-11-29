@@ -5,15 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	stderrors "errors"
+	"github.com/riverpondlabs/riverstream/domain"
 
 	"github.com/riverpondlabs/riverstream/errors"
-	"github.com/riverpondlabs/riverstream/store"
 )
 
 // loadProducer returns a producer's state on a partition as it is stored, or
 // a new state for a producer the partition has not seen.
-func loadProducer(ctx context.Context, tx *sql.Tx, streamID int64, partition int32, producerID int64) (*store.ProducerState, error) {
-	state := store.NewProducerState()
+func loadProducer(ctx context.Context, tx *sql.Tx, streamID int64, partition int32, producerID int64) (*domain.ProducerState, error) {
+	state := domain.NewProducerState()
 	var epoch int16
 	var lastSequence int32
 	var recent []byte
@@ -35,7 +35,7 @@ func loadProducer(ctx context.Context, tx *sql.Tx, streamID int64, partition int
 }
 
 // saveProducer stores a producer's state on a partition.
-func saveProducer(ctx context.Context, tx *sql.Tx, streamID int64, partition int32, producerID int64, state *store.ProducerState) error {
+func saveProducer(ctx context.Context, tx *sql.Tx, streamID int64, partition int32, producerID int64, state *domain.ProducerState) error {
 	recent, err := json.Marshal(state.Recent)
 	if err != nil {
 		return errors.Wrapf(err, errors.Unavailable, "the remembered batches of producer %d", producerID)

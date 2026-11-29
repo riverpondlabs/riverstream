@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	stderrors "errors"
+	"github.com/riverpondlabs/riverstream/domain"
 	"slices"
 	"testing"
 
@@ -31,9 +32,9 @@ func testStreams(t *testing.T, open func(*testing.T) store.Store) {
 			t.Error("two streams share an ID")
 		}
 
-		for name, lookup := range map[string]func() (store.Stream, error){
-			"by name": func() (store.Stream, error) { return s.GetStream(ctx, "orders") },
-			"by ID":   func() (store.Stream, error) { return s.GetStreamByID(ctx, created.ID) },
+		for name, lookup := range map[string]func() (domain.Stream, error){
+			"by name": func() (domain.Stream, error) { return s.GetStream(ctx, "orders") },
+			"by ID":   func() (domain.Stream, error) { return s.GetStreamByID(ctx, created.ID) },
 		} {
 			got, err := lookup()
 			wantNoError(t, err)
@@ -42,7 +43,7 @@ func testStreams(t *testing.T, open func(*testing.T) store.Store) {
 			}
 		}
 
-		names := func(streams []store.Stream) []string {
+		names := func(streams []domain.Stream) []string {
 			out := make([]string, len(streams))
 			for i, stream := range streams {
 				out[i] = stream.Name
@@ -69,7 +70,7 @@ func testStreams(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("CreateTwice", func(t *testing.T) {
 		s := open(t)
 		first := create(ctx, t, s, "orders", nil)
-		_, err := s.CreateStream(ctx, store.NewStream{Name: "orders", Partitions: 1})
+		_, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1})
 		wantCode(t, err, errors.StreamExists)
 
 		got, err := s.GetStream(ctx, "orders")
@@ -82,7 +83,7 @@ func testStreams(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("InvalidPartitionCount", func(t *testing.T) {
 		s := open(t)
 		for _, partitions := range []int32{0, -1} {
-			_, err := s.CreateStream(ctx, store.NewStream{Name: "orders", Partitions: partitions})
+			_, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: partitions})
 			wantCode(t, err, errors.InvalidPartitionCount)
 		}
 		if _, err := s.GetStream(ctx, "orders"); !stderrors.Is(err, errors.UnknownStream) {
@@ -97,7 +98,7 @@ func testStreams(t *testing.T, open func(*testing.T) store.Store) {
 			call func() error
 		}{
 			{"GetStream", func() error { _, err := s.GetStream(ctx, "orders"); return err }},
-			{"GetStreamByID", func() error { _, err := s.GetStreamByID(ctx, store.NewStreamID()); return err }},
+			{"GetStreamByID", func() error { _, err := s.GetStreamByID(ctx, domain.NewID()); return err }},
 			{"DeleteStream", func() error { return s.DeleteStream(ctx, "orders") }},
 			{"GetStreamConfig", func() error { _, err := s.GetStreamConfig(ctx, "orders"); return err }},
 			{"AlterStreamConfig", func() error {
@@ -135,10 +136,10 @@ func testStreams(t *testing.T, open func(*testing.T) store.Store) {
 			t.Errorf("a stream created without configuration has %v", plain)
 		}
 
-		after, err := s.AlterStreamConfig(ctx, "orders", []store.ConfigOp{
-			{Name: "retention.ms", Op: store.ConfigSet, Value: "30000"},
-			{Name: "cleanup.policy", Op: store.ConfigDelete},
-			{Name: "retention.bytes", Op: store.ConfigSet, Value: "1024"},
+		after, err := s.AlterStreamConfig(ctx, "orders", []domain.ConfigOp{
+			{Name: "retention.ms", Op: domain.ConfigSet, Value: "30000"},
+			{Name: "cleanup.policy", Op: domain.ConfigDelete},
+			{Name: "retention.bytes", Op: domain.ConfigSet, Value: "1024"},
 		})
 		wantNoError(t, err)
 		want = map[string]string{"retention.ms": "30000", "retention.bytes": "1024"}
@@ -152,7 +153,7 @@ func testStreams(t *testing.T, open func(*testing.T) store.Store) {
 		}
 
 		// Deleting an entry that is not set is not an error.
-		_, err = s.AlterStreamConfig(ctx, "orders", []store.ConfigOp{{Name: "nothing", Op: store.ConfigDelete}})
+		_, err = s.AlterStreamConfig(ctx, "orders", []domain.ConfigOp{{Name: "nothing", Op: domain.ConfigDelete}})
 		wantNoError(t, err)
 	})
 
@@ -175,7 +176,7 @@ func testStreams(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("Recreate", func(t *testing.T) {
 		s := open(t)
 		first := create(ctx, t, s, "orders", nil)
-		mustAppend(ctx, t, s, store.PartitionRef{Stream: "orders", Partition: 0}, batch(t, 1, 1))
+		mustAppend(ctx, t, s, domain.PartitionRef{Stream: "orders", Partition: 0}, batch(t, 1, 1))
 		wantNoError(t, s.DeleteStream(ctx, "orders"))
 
 		second := create(ctx, t, s, "orders", nil)
@@ -185,12 +186,12 @@ func testStreams(t *testing.T, open func(*testing.T) store.Store) {
 		_, err := s.GetStreamByID(ctx, first.ID)
 		wantCode(t, err, errors.UnknownStream)
 
-		data := read(ctx, t, s, store.PartitionRef{Stream: "orders", Partition: 0}, 0)
+		data := read(ctx, t, s, domain.PartitionRef{Stream: "orders", Partition: 0}, 0)
 		if len(data.Batches) != 0 || data.LogEndOffset != 0 {
 			t.Errorf("the recreated stream kept the deleted stream's records: %d batches, log end %d", len(data.Batches), data.LogEndOffset)
 		}
 		// Nor its idempotent producer state: the producer starts over.
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		mustAppend(ctx, t, s, ref, idempotent(t, 7, 0, 0, 1))
 		wantNoError(t, s.DeleteStream(ctx, "orders"))
 		create(ctx, t, s, "orders", nil)

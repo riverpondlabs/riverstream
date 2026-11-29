@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"github.com/riverpondlabs/riverstream/domain"
 	"maps"
 	"math"
 	"slices"
@@ -42,9 +43,9 @@ func Factory(_ context.Context, opt store.Options) (store.Store, error) {
 type Backend struct {
 	mu             sync.RWMutex
 	streams        map[string]*stream
-	byID           map[store.StreamID]*stream
+	byID           map[domain.ID]*stream
 	groups         map[string]store.GroupRecord
-	offsets        map[string]map[store.PartitionRef]store.CommittedOffset
+	offsets        map[string]map[domain.PartitionRef]store.CommittedOffset
 	principals     map[string]store.PrincipalCredential
 	meta           map[string]string
 	nextProducerID int64
@@ -53,7 +54,7 @@ type Backend struct {
 
 // stream is a stream with its configuration and partitions.
 type stream struct {
-	info   store.Stream
+	info   domain.Stream
 	config map[string]string
 	parts  []*partition
 }
@@ -66,16 +67,16 @@ type partition struct {
 	end     int64
 	size    int64
 	// producers holds the idempotent producer state by producer id.
-	producers map[int64]*store.ProducerState
+	producers map[int64]*domain.ProducerState
 }
 
 // New returns an empty backend.
 func New() *Backend {
 	return &Backend{
 		streams:        map[string]*stream{},
-		byID:           map[store.StreamID]*stream{},
+		byID:           map[domain.ID]*stream{},
 		groups:         map[string]store.GroupRecord{},
-		offsets:        map[string]map[store.PartitionRef]store.CommittedOffset{},
+		offsets:        map[string]map[domain.PartitionRef]store.CommittedOffset{},
 		principals:     map[string]store.PrincipalCredential{},
 		meta:           map[string]string{},
 		nextProducerID: 1,
@@ -87,12 +88,6 @@ func (b *Backend) Ping(context.Context) error {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.open()
-}
-
-// Capabilities says that the backend holds principals and says where it
-// keeps its data.
-func (b *Backend) Capabilities() store.Capabilities {
-	return store.Capabilities{Principals: true, Location: true}
 }
 
 // Location says that the data is in memory, on no disk there is room to
@@ -119,7 +114,7 @@ func (b *Backend) open() error {
 }
 
 // partition returns the partition ref names. It is called under the lock.
-func (b *Backend) partition(ref store.PartitionRef) (*partition, error) {
+func (b *Backend) partition(ref domain.PartitionRef) (*partition, error) {
 	s, ok := b.streams[ref.Stream]
 	if !ok {
 		return nil, errors.New(errors.UnknownStream, "stream %q", ref.Stream)
@@ -130,28 +125,28 @@ func (b *Backend) partition(ref store.PartitionRef) (*partition, error) {
 	return s.parts[ref.Partition], nil
 }
 
-func (p *partition) watermarks() store.Watermarks {
-	return store.Watermarks{LogStartOffset: p.start, LogEndOffset: p.end, SizeBytes: p.size}
+func (p *partition) watermarks() domain.Watermarks {
+	return domain.Watermarks{LogStartOffset: p.start, LogEndOffset: p.end, SizeBytes: p.size}
 }
 
 // Streams.
 
 // CreateStream creates a stream.
-func (b *Backend) CreateStream(_ context.Context, ns store.NewStream) (store.Stream, error) {
+func (b *Backend) CreateStream(_ context.Context, ns domain.NewStream) (domain.Stream, error) {
 	if ns.Partitions <= 0 {
-		return store.Stream{}, errors.New(errors.InvalidPartitionCount, "%d partitions", ns.Partitions)
+		return domain.Stream{}, errors.New(errors.InvalidPartitionCount, "%d partitions", ns.Partitions)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.open(); err != nil {
-		return store.Stream{}, err
+		return domain.Stream{}, err
 	}
 	if _, exists := b.streams[ns.Name]; exists {
-		return store.Stream{}, errors.New(errors.StreamExists, "stream %q", ns.Name)
+		return domain.Stream{}, errors.New(errors.StreamExists, "stream %q", ns.Name)
 	}
 	s := &stream{
-		info: store.Stream{
-			ID:         store.NewStreamID(),
+		info: domain.Stream{
+			ID:         domain.NewID(),
 			Name:       ns.Name,
 			Partitions: ns.Partitions,
 			CreatedAt:  time.Now().UTC(),
@@ -159,7 +154,7 @@ func (b *Backend) CreateStream(_ context.Context, ns store.NewStream) (store.Str
 		config: maps.Clone(ns.Config),
 	}
 	for range ns.Partitions {
-		s.parts = append(s.parts, &partition{producers: map[int64]*store.ProducerState{}})
+		s.parts = append(s.parts, &partition{producers: map[int64]*domain.ProducerState{}})
 	}
 	b.streams[ns.Name] = s
 	b.byID[s.info.ID] = s
@@ -190,50 +185,50 @@ func (b *Backend) DeleteStream(_ context.Context, name string) error {
 }
 
 // GetStream returns a stream.
-func (b *Backend) GetStream(_ context.Context, name string) (store.Stream, error) {
+func (b *Backend) GetStream(_ context.Context, name string) (domain.Stream, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if err := b.open(); err != nil {
-		return store.Stream{}, err
+		return domain.Stream{}, err
 	}
 	s, ok := b.streams[name]
 	if !ok {
-		return store.Stream{}, errors.New(errors.UnknownStream, "stream %q", name)
+		return domain.Stream{}, errors.New(errors.UnknownStream, "stream %q", name)
 	}
 	return s.info, nil
 }
 
 // GetStreamByID returns the stream with an ID.
-func (b *Backend) GetStreamByID(_ context.Context, id store.StreamID) (store.Stream, error) {
+func (b *Backend) GetStreamByID(_ context.Context, id domain.ID) (domain.Stream, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if err := b.open(); err != nil {
-		return store.Stream{}, err
+		return domain.Stream{}, err
 	}
 	s, ok := b.byID[id]
 	if !ok {
-		return store.Stream{}, errors.New(errors.UnknownStream, "stream with id %s", id)
+		return domain.Stream{}, errors.New(errors.UnknownStream, "stream with id %s", id)
 	}
 	return s.info, nil
 }
 
 // ListStreams lists streams.
-func (b *Backend) ListStreams(_ context.Context, names []string) ([]store.Stream, error) {
+func (b *Backend) ListStreams(_ context.Context, names []string) ([]domain.Stream, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if err := b.open(); err != nil {
 		return nil, err
 	}
 	if names == nil {
-		out := make([]store.Stream, 0, len(b.streams))
+		out := make([]domain.Stream, 0, len(b.streams))
 		for _, s := range b.streams {
 			out = append(out, s.info)
 		}
-		slices.SortFunc(out, func(a, c store.Stream) int { return strings.Compare(a.Name, c.Name) })
+		slices.SortFunc(out, func(a, c domain.Stream) int { return strings.Compare(a.Name, c.Name) })
 		return out, nil
 	}
 	// A name asked for twice is answered once.
-	out := make([]store.Stream, 0, len(names))
+	out := make([]domain.Stream, 0, len(names))
 	seen := make(map[string]struct{}, len(names))
 	for _, name := range names {
 		if _, dup := seen[name]; dup {
@@ -262,7 +257,7 @@ func (b *Backend) GetStreamConfig(_ context.Context, name string) (map[string]st
 }
 
 // AlterStreamConfig applies changes to a stream's configuration.
-func (b *Backend) AlterStreamConfig(_ context.Context, name string, ops []store.ConfigOp) (map[string]string, error) {
+func (b *Backend) AlterStreamConfig(_ context.Context, name string, ops []domain.ConfigOp) (map[string]string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.open(); err != nil {
@@ -277,9 +272,9 @@ func (b *Backend) AlterStreamConfig(_ context.Context, name string, ops []store.
 	}
 	for _, op := range ops {
 		switch op.Op {
-		case store.ConfigSet:
+		case domain.ConfigSet:
 			s.config[op.Name] = op.Value
-		case store.ConfigDelete:
+		case domain.ConfigDelete:
 			delete(s.config, op.Name)
 		}
 	}
@@ -289,26 +284,26 @@ func (b *Backend) AlterStreamConfig(_ context.Context, name string, ops []store.
 // Log.
 
 // Append appends batches to a partition.
-func (b *Backend) Append(_ context.Context, ref store.PartitionRef, batches []*record.Batch) (store.AppendResult, error) {
+func (b *Backend) Append(_ context.Context, ref domain.PartitionRef, batches []*record.Batch) (domain.AppendResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.open(); err != nil {
-		return store.AppendResult{}, err
+		return domain.AppendResult{}, err
 	}
 	p, err := b.partition(ref)
 	if err != nil {
-		return store.AppendResult{}, err
+		return domain.AppendResult{}, err
 	}
 	// The producers' states are checked on copies, so that nothing changes
 	// unless every batch passes.
-	check, err := store.CheckAppend(p.end, batches, func(producerID int64) (*store.ProducerState, error) {
+	check, err := domain.CheckAppend(p.end, batches, func(producerID int64) (*domain.ProducerState, error) {
 		if state, ok := p.producers[producerID]; ok {
 			return state.Clone(), nil
 		}
-		return store.NewProducerState(), nil
+		return domain.NewProducerState(), nil
 	})
 	if err != nil {
-		return store.AppendResult{}, err
+		return domain.AppendResult{}, err
 	}
 	if check.Duplicate != nil {
 		return check.Result(p.start), nil
@@ -328,18 +323,18 @@ func (b *Backend) Append(_ context.Context, ref store.PartitionRef, batches []*r
 }
 
 // Read returns whole batches from a partition.
-func (b *Backend) Read(_ context.Context, ref store.PartitionRef, offset int64, limit store.ReadLimit) (store.PartitionData, error) {
+func (b *Backend) Read(_ context.Context, ref domain.PartitionRef, offset int64, limit domain.ReadLimit) (domain.PartitionData, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if err := b.open(); err != nil {
-		return store.PartitionData{}, err
+		return domain.PartitionData{}, err
 	}
 	p, err := b.partition(ref)
 	if err != nil {
-		return store.PartitionData{}, err
+		return domain.PartitionData{}, err
 	}
 	if offset < p.start || offset > p.end {
-		return store.PartitionData{}, errors.New(errors.OffsetOutOfRange, "offset %d is outside [%d, %d)", offset, p.start, p.end)
+		return domain.PartitionData{}, errors.New(errors.OffsetOutOfRange, "offset %d is outside [%d, %d)", offset, p.start, p.end)
 	}
 	// The batch that holds the offset is returned whole; a reader drops
 	// the records below the offset itself.
@@ -357,31 +352,31 @@ func (b *Backend) Read(_ context.Context, ref store.PartitionRef, offset int64, 
 			break
 		}
 	}
-	return store.PartitionData{Watermarks: p.watermarks(), Batches: out}, nil
+	return domain.PartitionData{Watermarks: p.watermarks(), Batches: out}, nil
 }
 
 // Watermarks returns a partition's watermarks.
-func (b *Backend) Watermarks(_ context.Context, ref store.PartitionRef) (store.Watermarks, error) {
+func (b *Backend) Watermarks(_ context.Context, ref domain.PartitionRef) (domain.Watermarks, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if err := b.open(); err != nil {
-		return store.Watermarks{}, err
+		return domain.Watermarks{}, err
 	}
 	p, err := b.partition(ref)
 	if err != nil {
-		return store.Watermarks{}, err
+		return domain.Watermarks{}, err
 	}
 	return p.watermarks(), nil
 }
 
 // WatermarksMany returns the watermarks of each partition named.
-func (b *Backend) WatermarksMany(_ context.Context, refs []store.PartitionRef) ([]store.PartitionWatermark, error) {
+func (b *Backend) WatermarksMany(_ context.Context, refs []domain.PartitionRef) ([]domain.PartitionWatermark, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if err := b.open(); err != nil {
 		return nil, err
 	}
-	out := make([]store.PartitionWatermark, len(refs))
+	out := make([]domain.PartitionWatermark, len(refs))
 	for i, ref := range refs {
 		out[i].Ref = ref
 		p, err := b.partition(ref)
@@ -395,7 +390,7 @@ func (b *Backend) WatermarksMany(_ context.Context, refs []store.PartitionRef) (
 }
 
 // OffsetForTimestamp returns the first record at or after a timestamp.
-func (b *Backend) OffsetForTimestamp(_ context.Context, ref store.PartitionRef, timestamp int64) (int64, int64, bool, error) {
+func (b *Backend) OffsetForTimestamp(_ context.Context, ref domain.PartitionRef, timestamp int64) (int64, int64, bool, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if err := b.open(); err != nil {
@@ -425,7 +420,7 @@ func (b *Backend) OffsetForTimestamp(_ context.Context, ref store.PartitionRef, 
 }
 
 // MaxTimestamp returns the first record with the latest timestamp.
-func (b *Backend) MaxTimestamp(_ context.Context, ref store.PartitionRef) (int64, int64, bool, error) {
+func (b *Backend) MaxTimestamp(_ context.Context, ref domain.PartitionRef) (int64, int64, bool, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if err := b.open(); err != nil {
@@ -458,18 +453,18 @@ func (b *Backend) MaxTimestamp(_ context.Context, ref store.PartitionRef) (int64
 }
 
 // Truncate removes the records below an offset.
-func (b *Backend) Truncate(_ context.Context, ref store.PartitionRef, newLogStart int64) (store.Watermarks, error) {
+func (b *Backend) Truncate(_ context.Context, ref domain.PartitionRef, newLogStart int64) (domain.Watermarks, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.open(); err != nil {
-		return store.Watermarks{}, err
+		return domain.Watermarks{}, err
 	}
 	p, err := b.partition(ref)
 	if err != nil {
-		return store.Watermarks{}, err
+		return domain.Watermarks{}, err
 	}
 	if newLogStart < 0 || newLogStart > p.end {
-		return store.Watermarks{}, errors.New(errors.OffsetOutOfRange, "log start offset %d is outside the log, which ends at %d", newLogStart, p.end)
+		return domain.Watermarks{}, errors.New(errors.OffsetOutOfRange, "log start offset %d is outside the log, which ends at %d", newLogStart, p.end)
 	}
 	// The batches before the cut go. The cut may fall inside the first
 	// batch after it, which is then kept from where the log starts, so
@@ -479,7 +474,7 @@ func (b *Backend) Truncate(_ context.Context, ref store.PartitionRef, newLogStar
 	var rest *record.Batch
 	if len(kept) > 0 && kept[0].BaseOffset() < newLogStart {
 		if rest, err = kept[0].From(newLogStart); err != nil {
-			return store.Watermarks{}, err
+			return domain.Watermarks{}, err
 		}
 	}
 	var removed int64
@@ -499,7 +494,7 @@ func (b *Backend) Truncate(_ context.Context, ref store.PartitionRef, newLogStar
 }
 
 // Replace swaps a range of batches for others.
-func (b *Backend) Replace(_ context.Context, ref store.PartitionRef, from, to int64, batches []*record.Batch) error {
+func (b *Backend) Replace(_ context.Context, ref domain.PartitionRef, from, to int64, batches []*record.Batch) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.open(); err != nil {
@@ -656,7 +651,7 @@ func (b *Backend) CommitOffsets(_ context.Context, group string, commits []store
 	}
 	committed, ok := b.offsets[group]
 	if !ok {
-		committed = map[store.PartitionRef]store.CommittedOffset{}
+		committed = map[domain.PartitionRef]store.CommittedOffset{}
 		b.offsets[group] = committed
 	}
 	now := time.Now().UTC()
@@ -677,7 +672,7 @@ func (b *Backend) CommitOffsets(_ context.Context, group string, commits []store
 }
 
 // FetchOffsets returns a group's committed positions.
-func (b *Backend) FetchOffsets(_ context.Context, group string, partitions []store.PartitionRef) (map[store.PartitionRef]store.CommittedOffset, error) {
+func (b *Backend) FetchOffsets(_ context.Context, group string, partitions []domain.PartitionRef) (map[domain.PartitionRef]store.CommittedOffset, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if err := b.open(); err != nil {
@@ -687,7 +682,7 @@ func (b *Backend) FetchOffsets(_ context.Context, group string, partitions []sto
 		return nil, errors.New(errors.UnknownGroup, "consumer group %q", group)
 	}
 	committed := b.offsets[group]
-	out := make(map[store.PartitionRef]store.CommittedOffset, len(partitions))
+	out := make(map[domain.PartitionRef]store.CommittedOffset, len(partitions))
 	if partitions == nil {
 		maps.Copy(out, committed)
 		return out, nil

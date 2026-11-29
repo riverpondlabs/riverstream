@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/riverpondlabs/riverstream/domain"
 	"testing"
 
 	"github.com/riverpondlabs/riverstream/record"
@@ -89,7 +90,7 @@ func idempotent(t *testing.T, producerID int64, epoch int16, sequence int32, n i
 }
 
 // mustAppend appends batches and returns the result.
-func mustAppend(ctx context.Context, t *testing.T, s store.Store, ref store.PartitionRef, batches ...*record.Batch) store.AppendResult {
+func mustAppend(ctx context.Context, t *testing.T, s store.Store, ref domain.PartitionRef, batches ...*record.Batch) domain.AppendResult {
 	t.Helper()
 	result, err := s.Append(ctx, ref, batches)
 	if err != nil {
@@ -99,7 +100,7 @@ func mustAppend(ctx context.Context, t *testing.T, s store.Store, ref store.Part
 }
 
 // offsets returns the base offset of every batch in data.
-func offsets(data store.PartitionData) []int64 {
+func offsets(data domain.PartitionData) []int64 {
 	out := make([]int64, len(data.Batches))
 	for i, b := range data.Batches {
 		out[i] = b.BaseOffset()
@@ -125,17 +126,17 @@ func wantNoError(t *testing.T, err error) {
 }
 
 // create returns a stream with three partitions.
-func create(ctx context.Context, t *testing.T, s store.Store, name string, config map[string]string) store.Stream {
+func create(ctx context.Context, t *testing.T, s store.Store, name string, config map[string]string) domain.Stream {
 	t.Helper()
-	stream, err := s.CreateStream(ctx, store.NewStream{Name: name, Partitions: 3, Config: config})
+	stream, err := s.CreateStream(ctx, domain.NewStream{Name: name, Partitions: 3, Config: config})
 	wantNoError(t, err)
 	return stream
 }
 
 // read reads a partition without a byte limit.
-func read(ctx context.Context, t *testing.T, s store.Store, ref store.PartitionRef, offset int64) store.PartitionData {
+func read(ctx context.Context, t *testing.T, s store.Store, ref domain.PartitionRef, offset int64) domain.PartitionData {
 	t.Helper()
-	data, err := s.Read(ctx, ref, offset, store.ReadLimit{MaxBytes: 1 << 30})
+	data, err := s.Read(ctx, ref, offset, domain.ReadLimit{MaxBytes: 1 << 30})
 	wantNoError(t, err)
 	return data
 }
@@ -148,7 +149,7 @@ type appendResult struct {
 	duplicate bool
 }
 
-func checkAppend(t *testing.T, got store.AppendResult, want appendResult) {
+func checkAppend(t *testing.T, got domain.AppendResult, want appendResult) {
 	t.Helper()
 	if got.BaseOffset != want.base || got.LogEndOffset != want.logEnd || got.Duplicate != want.duplicate {
 		t.Errorf("Append returned base %d, log end %d, duplicate %t; want %d, %d, %t", got.BaseOffset, got.LogEndOffset, got.Duplicate, want.base, want.logEnd, want.duplicate)

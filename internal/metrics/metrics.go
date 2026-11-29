@@ -26,9 +26,11 @@ type Registry struct {
 
 // api is the count of one API's requests.
 type api struct {
-	requests atomic.Int64
-	read     atomic.Int64
-	written  atomic.Int64
+	requests  atomic.Int64
+	failed    atomic.Int64
+	read      atomic.Int64
+	written   atomic.Int64
+	tookNanos atomic.Int64
 }
 
 // New returns a registry that counts from now.
@@ -51,12 +53,17 @@ func (r *Registry) ConnectionClosed() {
 }
 
 // Request says a request of the API was answered, with as many bytes read as
-// it took and as many written as its answer did.
-func (r *Registry) Request(name string, read, written int) {
+// it took, as many written as its answer did, how long it took, and whether
+// it could not be answered.
+func (r *Registry) Request(name string, read, written int, took time.Duration, failed bool) {
 	a := r.of(name)
 	a.requests.Add(1)
+	if failed {
+		a.failed.Add(1)
+	}
 	a.read.Add(int64(read))
 	a.written.Add(int64(written))
+	a.tookNanos.Add(took.Nanoseconds())
 }
 
 // of is the API's count, made the first time the API is seen of.
@@ -76,8 +83,11 @@ type APIStat struct {
 	// API is the protocol's name for the kind of request.
 	API          string `json:"api"`
 	Requests     int64  `json:"requests"`
+	Failed       int64  `json:"failed"`
 	BytesRead    int64  `json:"bytes_read"`
 	BytesWritten int64  `json:"bytes_written"`
+	// TookNanos is the total time spent answering the API's requests.
+	TookNanos int64 `json:"took_nanos"`
 }
 
 // Stats are the broker's counts at a moment, for a status endpoint.
@@ -86,9 +96,10 @@ type Stats struct {
 	// started, and Open how many are being served now.
 	Connections int64 `json:"connections_total"`
 	Open        int64 `json:"connections_open"`
-	// Requests is every request answered, and BytesRead and BytesWritten
-	// what they and their answers came to.
+	// Requests is every request answered, Failed those that could not be,
+	// and BytesRead and BytesWritten what they and their answers came to.
 	Requests      int64     `json:"requests_total"`
+	Failed        int64     `json:"requests_failed_total"`
 	BytesRead     int64     `json:"bytes_read_total"`
 	BytesWritten  int64     `json:"bytes_written_total"`
 	UptimeSeconds float64   `json:"uptime_seconds"`
@@ -110,9 +121,17 @@ func (r *Registry) Snapshot() Stats {
 		UptimeSeconds: r.Uptime().Seconds(),
 	}
 	for i, name := range names {
-		a := APIStat{API: name, Requests: counts[i].requests.Load(), BytesRead: counts[i].read.Load(), BytesWritten: counts[i].written.Load()}
+		a := APIStat{
+			API:          name,
+			Requests:     counts[i].requests.Load(),
+			Failed:       counts[i].failed.Load(),
+			BytesRead:    counts[i].read.Load(),
+			BytesWritten: counts[i].written.Load(),
+			TookNanos:    counts[i].tookNanos.Load(),
+		}
 		out.APIs = append(out.APIs, a)
 		out.Requests += a.Requests
+		out.Failed += a.Failed
 		out.BytesRead += a.BytesRead
 		out.BytesWritten += a.BytesWritten
 	}
@@ -136,6 +155,27 @@ riverstream_connections_open %d
 	}
 	for _, a := range s.APIs {
 		if _, err := fmt.Fprintf(w, "riverstream_requests_total{api=%q} %d\n", a.API, a.Requests); err != nil {
+			return err
+		}
+	}
+	if _, err := io.WriteString(w, `# HELP riverstream_request_errors_total Requests of an API that could not be answered.
+# TYPE riverstream_request_errors_total counter
+`); err != nil {
+		return err
+	}
+	for _, a := range s.APIs {
+		if _, err := fmt.Fprintf(w, "riverstream_request_errors_total{api=%q} %d\n", a.API, a.Failed); err != nil {
+			return err
+		}
+	}
+	if _, err := io.WriteString(w, `# HELP riverstream_request_duration_seconds Time spent answering requests, by API.
+# TYPE riverstream_request_duration_seconds summary
+`); err != nil {
+		return err
+	}
+	for _, a := range s.APIs {
+		if _, err := fmt.Fprintf(w, "riverstream_request_duration_seconds_sum{api=%q} %g\nriverstream_request_duration_seconds_count{api=%q} %d\n",
+			a.API, float64(a.TookNanos)/float64(time.Second), a.API, a.Requests); err != nil {
 			return err
 		}
 	}

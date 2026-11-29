@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/riverpondlabs/riverstream/domain"
 	"log/slog"
 	"sync"
 
@@ -304,7 +305,7 @@ func clusterIDOf(ctx context.Context, backend store.Store, configured string) (s
 	}
 	id := configured
 	if id == "" {
-		id = store.NewUUID()
+		id = domain.NewUUID()
 	}
 	if err := backend.MetaPut(ctx, store.MetaClusterID, id); err != nil {
 		return "", fmt.Errorf("riverstream: keeping the cluster id: %w", err)

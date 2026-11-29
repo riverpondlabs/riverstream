@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"github.com/riverpondlabs/riverstream/domain"
 	"testing"
 
 	"github.com/riverpondlabs/riverstream/errors"
@@ -31,7 +32,7 @@ func testProducers(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("Sequence", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		const producer = int64(11)
 
 		// An idempotent producer starts at sequence 0 and continues.
@@ -77,7 +78,7 @@ func testProducers(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("NewProducerStartsAtZero", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 
 		_, err := s.Append(ctx, ref, []*record.Batch{idempotent(t, 1, 0, 5, 1)})
 		wantCode(t, err, errors.OutOfOrderSequence)
@@ -87,8 +88,8 @@ func testProducers(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("StateIsKeptPerPartitionAndProducer", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		p0 := store.PartitionRef{Stream: "orders", Partition: 0}
-		p1 := store.PartitionRef{Stream: "orders", Partition: 1}
+		p0 := domain.PartitionRef{Stream: "orders", Partition: 0}
+		p1 := domain.PartitionRef{Stream: "orders", Partition: 1}
 		mustAppend(ctx, t, s, p0, idempotent(t, 1, 0, 0, 1))
 		mustAppend(ctx, t, s, p0, idempotent(t, 2, 0, 0, 1))
 
@@ -103,7 +104,7 @@ func testProducers(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("AProducerThatIsNotIdempotentRepeatsFreely", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		plain := batch(t, 1, 1)
 		for i := int64(0); i < 3; i++ {
 			checkAppend(t, mustAppend(ctx, t, s, ref, plain), appendResult{base: i, logEnd: i + 1})
@@ -118,7 +119,7 @@ func testProducers(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("SeveralBatchesAppendTogetherOrNotAtAll", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 
 		// Two batches that continue one another append as one.
 		first := idempotent(t, 1, 0, 0, 2)
@@ -151,7 +152,7 @@ func testProducers(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("ReplaceForgetsTheStateOfABatchThatIsGone", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 
 		// One producer's batch at offset 0, and another's at offset 1.
 		early := idempotent(t, 1, 0, 0, 1)

@@ -4,6 +4,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"github.com/riverpondlabs/riverstream/domain"
 	"strconv"
 	"sync"
 	"testing"
@@ -19,7 +20,7 @@ func testConcurrency(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("AppendsToOnePartition", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		const goroutines, each = 8, 25
 
 		// Every goroutine appends its own kind of one-record batch.
@@ -59,7 +60,7 @@ func testConcurrency(t *testing.T, open func(*testing.T) store.Store) {
 				t.Fatalf("batch %d holds a value from no goroutine: %v", i, got)
 			}
 		}
-		if want := (store.Watermarks{LogEndOffset: goroutines * each, SizeBytes: sizes(data.Batches...)}); data.Watermarks != want {
+		if want := (domain.Watermarks{LogEndOffset: goroutines * each, SizeBytes: sizes(data.Batches...)}); data.Watermarks != want {
 			t.Errorf("watermarks = %+v, want %+v", data.Watermarks, want)
 		}
 	})
@@ -67,7 +68,7 @@ func testConcurrency(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("IdempotentProducers", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		const producers, each = 8, 20
 
 		// Each producer appends its sequence in order, on its own.
@@ -159,7 +160,7 @@ func testConcurrency(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("ReadsWhileAppending", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
-		ref := store.PartitionRef{Stream: "orders", Partition: 0}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 		appended := batch(t, 2, 1)
 
 		stop := make(chan struct{})
@@ -195,7 +196,7 @@ func testConcurrency(t *testing.T, open func(*testing.T) store.Store) {
 					// read under it is in range, or was truncated
 					// from under the reader, which never happens here.
 					offset := watermarks.LogEndOffset / 2
-					data, err := s.Read(ctx, ref, offset, store.ReadLimit{MaxBytes: 1 << 20})
+					data, err := s.Read(ctx, ref, offset, domain.ReadLimit{MaxBytes: 1 << 20})
 					if err != nil {
 						failures <- fmt.Errorf("reading from %d: %w", offset, err)
 						return

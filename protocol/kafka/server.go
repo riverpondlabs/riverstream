@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"time"
 
 	"github.com/riverpondlabs/riverstream/auth"
 	"github.com/riverpondlabs/riverstream/engine"
@@ -136,6 +137,7 @@ func (s *Server) Handle(ctx context.Context, netConn net.Conn) {
 // ctx is the connection's: it does not end when the broker shuts down, so
 // that the request in hand is finished.
 func (c *connection) serve(ctx context.Context, frame []byte) (bool, error) {
+	started := time.Now()
 	key, version, err := peekHeader(frame)
 	if err != nil {
 		return false, err
@@ -166,7 +168,7 @@ func (c *connection) serve(ctx context.Context, frame []byte) (bool, error) {
 			if bad != nil {
 				return false, bad
 			}
-			return c.answer(kmsg.ApiVersions, len(frame), answer)
+			return c.answer(kmsg.ApiVersions, len(frame), answer, started)
 		}
 		return false, fmt.Errorf("%w: %s version %d, where the broker answers %d to %d", errUnsupported, kmsg.NameForKey(key), version, rt.min, rt.max)
 	}
@@ -187,7 +189,7 @@ func (c *connection) serve(ctx context.Context, frame []byte) (bool, error) {
 	if r.suppress {
 		// A producer that asks for no answer gets none, and is told
 		// of as answered with nothing.
-		c.server.requested(rt.key, len(frame), 0)
+		c.server.requested(rt.key, len(frame), 0, time.Since(started), false)
 		return !r.close, nil
 	}
 	answer, err := c.encode(h, flexible, resp)
@@ -195,7 +197,7 @@ func (c *connection) serve(ctx context.Context, frame []byte) (bool, error) {
 		return false, err
 	}
 	// A request may say to close the connection once it is answered.
-	keep, err := c.answer(rt.key, len(frame), answer)
+	keep, err := c.answer(rt.key, len(frame), answer, started)
 	return keep && !r.close, err
 }
 
@@ -213,9 +215,9 @@ func (s *Server) connectionClosed() {
 	}
 }
 
-func (s *Server) requested(key kmsg.Key, requestBytes, responseBytes int) {
+func (s *Server) requested(key kmsg.Key, requestBytes, responseBytes int, took time.Duration, failed bool) {
 	if ob := s.cfg.Observer; ob != nil {
-		ob.Request(kmsg.NameForKey(int16(key)), requestBytes, responseBytes)
+		ob.Request(kmsg.NameForKey(int16(key)), requestBytes, responseBytes, took, failed)
 	}
 }
 
@@ -249,11 +251,12 @@ func (c *connection) encode(h requestHeader, flexible bool, resp kmsg.Response) 
 }
 
 // answer sends a response frame, and says whether to go on with the
-// connection. The observer is told of the request before the answer goes
-// out, so that a client which has the answer finds it counted.
-func (c *connection) answer(key kmsg.Key, requestBytes int, frame []byte) (bool, error) {
-	c.server.requested(key, requestBytes, len(frame))
-	if err := protocol.WriteFrame(c.conn, frame, c.server.limits); err != nil {
+// connection. The observer is told of the request once its answer has been
+// written, or the write has failed.
+func (c *connection) answer(key kmsg.Key, requestBytes int, frame []byte, started time.Time) (bool, error) {
+	err := protocol.WriteFrame(c.conn, frame, c.server.limits)
+	c.server.requested(key, requestBytes, len(frame), time.Since(started), err != nil)
+	if err != nil {
 		return false, err
 	}
 	return true, nil

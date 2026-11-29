@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"github.com/riverpondlabs/riverstream/domain"
 	"strings"
 	"time"
 
@@ -53,8 +54,8 @@ func commitOffset(ctx context.Context, tx *sql.Tx, groupID int64, c store.Offset
 const committedColumns = `s.name, o.partition, o.offset, o.leader_epoch, o.metadata, o.committed_at`
 
 // scanCommitted reads a committed position.
-func scanCommitted(row interface{ Scan(dest ...any) error }) (store.PartitionRef, store.CommittedOffset, error) {
-	var ref store.PartitionRef
+func scanCommitted(row interface{ Scan(dest ...any) error }) (domain.PartitionRef, store.CommittedOffset, error) {
+	var ref domain.PartitionRef
 	var c store.CommittedOffset
 	var metadata sql.NullString
 	var committedAt int64
@@ -71,10 +72,10 @@ func scanCommitted(row interface{ Scan(dest ...any) error }) (store.PartitionRef
 }
 
 // FetchOffsets returns a group's committed positions.
-func (b *Backend) FetchOffsets(ctx context.Context, name string, partitions []store.PartitionRef) (map[store.PartitionRef]store.CommittedOffset, error) {
+func (b *Backend) FetchOffsets(ctx context.Context, name string, partitions []domain.PartitionRef) (map[domain.PartitionRef]store.CommittedOffset, error) {
 	if partitions == nil {
 		// With no partitions, every position the group committed.
-		return read(ctx, b, func(tx *sql.Tx) (map[store.PartitionRef]store.CommittedOffset, error) {
+		return read(ctx, b, func(tx *sql.Tx) (map[domain.PartitionRef]store.CommittedOffset, error) {
 			id, err := groupSeq(ctx, tx, name)
 			if err != nil {
 				return nil, err
@@ -87,7 +88,7 @@ func (b *Backend) FetchOffsets(ctx context.Context, name string, partitions []st
 				return nil, wrap(err)
 			}
 			defer closeRows(rows)
-			committed := map[store.PartitionRef]store.CommittedOffset{}
+			committed := map[domain.PartitionRef]store.CommittedOffset{}
 			for rows.Next() {
 				ref, c, err := scanCommitted(rows)
 				if err != nil {
@@ -101,12 +102,12 @@ func (b *Backend) FetchOffsets(ctx context.Context, name string, partitions []st
 	// With partitions, every one of them is answered, whether or not the
 	// group committed to it. The positions are read in one query at a
 	// time, rather than one query a partition.
-	return read(ctx, b, func(tx *sql.Tx) (map[store.PartitionRef]store.CommittedOffset, error) {
+	return read(ctx, b, func(tx *sql.Tx) (map[domain.PartitionRef]store.CommittedOffset, error) {
 		id, err := groupSeq(ctx, tx, name)
 		if err != nil {
 			return nil, err
 		}
-		committed := make(map[store.PartitionRef]store.CommittedOffset, len(partitions))
+		committed := make(map[domain.PartitionRef]store.CommittedOffset, len(partitions))
 		for _, ref := range partitions {
 			committed[ref] = store.Uncommitted()
 		}

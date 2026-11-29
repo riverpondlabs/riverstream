@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"github.com/riverpondlabs/riverstream/domain"
 	"testing"
 
 	"github.com/riverpondlabs/riverstream/errors"
@@ -51,17 +52,17 @@ func testClose(t *testing.T, open func(*testing.T) store.Store) {
 		call func() error
 	}{
 		{"CreateStream", func() error {
-			_, err := s.CreateStream(ctx, store.NewStream{Name: "orders", Partitions: 1})
+			_, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1})
 			return err
 		}},
 		{"GetStream", func() error { _, err := s.GetStream(ctx, "orders"); return err }},
 		{"ListStreams", func() error { _, err := s.ListStreams(ctx, nil); return err }},
 		{"Append", func() error {
-			_, err := s.Append(ctx, store.PartitionRef{Stream: "orders", Partition: 0}, nil)
+			_, err := s.Append(ctx, domain.PartitionRef{Stream: "orders", Partition: 0}, nil)
 			return err
 		}},
 		{"Read", func() error {
-			_, err := s.Read(ctx, store.PartitionRef{Stream: "orders", Partition: 0}, 0, store.ReadLimit{MaxBytes: 1})
+			_, err := s.Read(ctx, domain.PartitionRef{Stream: "orders", Partition: 0}, 0, domain.ReadLimit{MaxBytes: 1})
 			return err
 		}},
 		{"AllocateProducerID", func() error { _, err := s.AllocateProducerID(ctx); return err }},

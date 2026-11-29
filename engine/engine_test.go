@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	stderrors "errors"
+	"github.com/riverpondlabs/riverstream/domain"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +11,6 @@ import (
 	"github.com/riverpondlabs/riverstream/engine/coordinator"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
-	"github.com/riverpondlabs/riverstream/store"
 	"github.com/riverpondlabs/riverstream/store/mem"
 )
 
@@ -49,7 +49,7 @@ func mustBuild(b *record.Builder, base, ts int64) *record.Batch {
 }
 
 // create creates a stream and fails the test if it cannot.
-func create(ctx context.Context, t *testing.T, e *Engine, name string, partitions int32, config map[string]string) store.Stream {
+func create(ctx context.Context, t *testing.T, e *Engine, name string, partitions int32, config map[string]string) domain.Stream {
 	t.Helper()
 	stream, err := e.CreateStream(ctx, CreateStreamRequest{Name: name, Partitions: partitions, Config: config})
 	if err != nil {
@@ -114,7 +114,7 @@ func offsets(records []record.Record) []int64 {
 // watermarks returns a partition's log start and end offsets.
 func watermarks(ctx context.Context, t *testing.T, e *Engine, stream string, partition int32) (int64, int64) {
 	t.Helper()
-	w, err := e.store.Watermarks(ctx, store.PartitionRef{Stream: stream, Partition: partition})
+	w, err := e.store.Watermarks(ctx, domain.PartitionRef{Stream: stream, Partition: partition})
 	if err != nil {
 		t.Fatalf("Watermarks(%s/%d): %v", stream, partition, err)
 	}

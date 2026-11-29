@@ -106,6 +106,7 @@ func (b *Builder) Build(baseOffset int64, baseTimestamp int64) (*Batch, error) {
 		raw:                  raw,
 	}
 	batch.writeHeader()
+	clear(b.pending)
 	b.pending = b.pending[:0]
 	return batch, nil
 }

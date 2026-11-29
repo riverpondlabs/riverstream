@@ -85,8 +85,14 @@ func ReadFrame(conn net.Conn, buf []byte, limits FrameLimits) ([]byte, error) {
 		return buf, err
 	}
 	// The length counts the bytes after the prefix, and is never signed.
-	size := int(binary.BigEndian.Uint32(prefix[:]))
-	if size > limits.MaxBytes {
+	rawSize := binary.BigEndian.Uint32(prefix[:])
+	if uint64(rawSize) > uint64(limits.MaxBytes) {
+		return buf, ErrFrameTooLarge
+	}
+	size := int(rawSize)
+	if size < 0 {
+		// A 32-bit int cannot hold a frame this large; the limit above
+		// would have refused it already on any real configuration.
 		return buf, ErrFrameTooLarge
 	}
 	frame := buf[:0]
@@ -177,7 +183,7 @@ type Observer interface {
 	ConnectionOpened()
 	ConnectionClosed()
 	// Request says a request was answered, by the API's name, with the
-	// bytes of the request and of its answer. A request that asks for no
-	// answer is told of with none.
-	Request(api string, requestBytes, responseBytes int)
+	// bytes of the request and of its answer, how long answering took, and
+	// whether the answer could not be given because of an error.
+	Request(api string, requestBytes, responseBytes int, took time.Duration, failed bool)
 }

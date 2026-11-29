@@ -726,3 +726,20 @@ func TestOnlyAdminPrincipalsManageSCRAM(t *testing.T) {
 		t.Errorf("a normal client could change a credential: %+v", resp.Results)
 	}
 }
+
+// A live broker answers /livez even before it is ready, and /readyz only
+// while its storage answers.
+func TestLiveAndReady(t *testing.T) {
+	b := newBroker(t, nil)
+	served(t, b, nil)
+	for _, path := range []string{"/livez", "/readyz", "/healthz"} {
+		resp, err := http.Get("http://" + b.AdminAddr() + path)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("%s: status %d", path, resp.StatusCode)
+		}
+	}
+}

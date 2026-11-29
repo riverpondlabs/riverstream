@@ -2,11 +2,11 @@ package sqlite
 
 import (
 	"context"
+	"github.com/riverpondlabs/riverstream/domain"
 	"path/filepath"
 	"testing"
 
 	"github.com/riverpondlabs/riverstream/record"
-	"github.com/riverpondlabs/riverstream/store"
 )
 
 // BenchmarkAppend measures appending one-record batches to one partition.
@@ -18,10 +18,10 @@ func BenchmarkAppend(b *testing.B) {
 	}
 	defer s.Close()
 	ctx := context.Background()
-	if _, err := s.CreateStream(ctx, store.NewStream{Name: "orders", Partitions: 1}); err != nil {
+	if _, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1}); err != nil {
 		b.Fatal(err)
 	}
-	ref := store.PartitionRef{Stream: "orders", Partition: 0}
+	ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 	one := batch(1, 1)
 	ten := batch(10, 1)
 
@@ -49,10 +49,10 @@ func BenchmarkRead(b *testing.B) {
 	}
 	defer s.Close()
 	ctx := context.Background()
-	if _, err := s.CreateStream(ctx, store.NewStream{Name: "orders", Partitions: 1}); err != nil {
+	if _, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1}); err != nil {
 		b.Fatal(err)
 	}
-	ref := store.PartitionRef{Stream: "orders", Partition: 0}
+	ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 	ten := batch(10, 1)
 	for range 100 {
 		if _, err := s.Append(ctx, ref, []*record.Batch{ten}); err != nil {
@@ -60,7 +60,7 @@ func BenchmarkRead(b *testing.B) {
 		}
 	}
 	for b.Loop() {
-		if _, err := s.Read(ctx, ref, 0, store.ReadLimit{MaxBytes: 1 << 20}); err != nil {
+		if _, err := s.Read(ctx, ref, 0, domain.ReadLimit{MaxBytes: 1 << 20}); err != nil {
 			b.Fatal(err)
 		}
 	}

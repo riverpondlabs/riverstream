@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"github.com/riverpondlabs/riverstream/domain"
 	"testing"
 
 	"github.com/riverpondlabs/riverstream/errors"
@@ -13,8 +14,8 @@ import (
 // group "workers" that has committed nothing.
 type offsetFixture struct {
 	s      store.Store
-	orders [3]store.PartitionRef
-	clicks store.PartitionRef
+	orders [3]domain.PartitionRef
+	clicks domain.PartitionRef
 }
 
 func newOffsetFixture(t *testing.T, open func(*testing.T) store.Store) *offsetFixture {
@@ -22,12 +23,12 @@ func newOffsetFixture(t *testing.T, open func(*testing.T) store.Store) *offsetFi
 	f := &offsetFixture{s: open(t)}
 	ctx := context.Background()
 	create(ctx, t, f.s, "orders", nil)
-	_, err := f.s.CreateStream(ctx, store.NewStream{Name: "clicks", Partitions: 1})
+	_, err := f.s.CreateStream(ctx, domain.NewStream{Name: "clicks", Partitions: 1})
 	wantNoError(t, err)
 	for i := range f.orders {
-		f.orders[i] = store.PartitionRef{Stream: "orders", Partition: int32(i)}
+		f.orders[i] = domain.PartitionRef{Stream: "orders", Partition: int32(i)}
 	}
-	f.clicks = store.PartitionRef{Stream: "clicks", Partition: 0}
+	f.clicks = domain.PartitionRef{Stream: "clicks", Partition: 0}
 	_, err = f.s.PutGroup(ctx, store.GroupRecord{Name: "workers", State: "Empty"}, 0)
 	wantNoError(t, err)
 	return f
@@ -40,8 +41,8 @@ func (f *offsetFixture) commit(t *testing.T, want ...error) {
 	commits := []store.OffsetCommit{
 		{Partition: f.orders[0], Offset: 5, LeaderEpoch: 2, Metadata: stringPtr("after the first")},
 		{Partition: f.orders[1], Offset: 1, LeaderEpoch: -1},
-		{Partition: store.PartitionRef{Stream: "missing", Partition: 0}, Offset: 1},
-		{Partition: store.PartitionRef{Stream: "orders", Partition: 7}, Offset: 1},
+		{Partition: domain.PartitionRef{Stream: "missing", Partition: 0}, Offset: 1},
+		{Partition: domain.PartitionRef{Stream: "orders", Partition: 7}, Offset: 1},
 	}
 	failed, err := f.s.CommitOffsets(ctx, "workers", commits)
 	wantNoError(t, err)
@@ -64,7 +65,7 @@ func testOffsets(t *testing.T, open func(*testing.T) store.Store) {
 
 	t.Run("CommitNeedsAGroup", func(t *testing.T) {
 		s := open(t)
-		_, err := s.CommitOffsets(ctx, "nobody", []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders", Partition: 0}, Offset: 1}})
+		_, err := s.CommitOffsets(ctx, "nobody", []store.OffsetCommit{{Partition: domain.PartitionRef{Stream: "orders", Partition: 0}, Offset: 1}})
 		wantCode(t, err, errors.UnknownGroup)
 		_, err = s.FetchOffsets(ctx, "nobody", nil)
 		wantCode(t, err, errors.UnknownGroup)
@@ -76,7 +77,7 @@ func testOffsets(t *testing.T, open func(*testing.T) store.Store) {
 		// fail on their own; the others are stored.
 		f.commit(t, nil, nil, errors.UnknownStream, errors.UnknownPartition)
 
-		got, err := f.s.FetchOffsets(ctx, "workers", []store.PartitionRef{f.orders[0], f.orders[1], f.clicks})
+		got, err := f.s.FetchOffsets(ctx, "workers", []domain.PartitionRef{f.orders[0], f.orders[1], f.clicks})
 		wantNoError(t, err)
 		if c := got[f.orders[0]]; c.Offset != 5 || c.LeaderEpoch != 2 || c.Metadata == nil || *c.Metadata != "after the first" || c.CommittedAt.IsZero() {
 			t.Errorf("orders-0 = %+v, want offset 5 at epoch 2 with a note and a time", c)
@@ -102,7 +103,7 @@ func testOffsets(t *testing.T, open func(*testing.T) store.Store) {
 		if failed[0] != nil {
 			t.Fatalf("commit: %v", failed[0])
 		}
-		got, err = f.s.FetchOffsets(ctx, "workers", []store.PartitionRef{f.orders[0]})
+		got, err = f.s.FetchOffsets(ctx, "workers", []domain.PartitionRef{f.orders[0]})
 		wantNoError(t, err)
 		if c := got[f.orders[0]]; c.Offset != 7 || c.LeaderEpoch != -1 || c.Metadata != nil {
 			t.Errorf("orders-0 after the second commit = %+v, want offset 7 and nothing else", c)
@@ -156,7 +157,7 @@ func testOffsets(t *testing.T, open func(*testing.T) store.Store) {
 		}
 		note = "changed"
 
-		got, err := f.s.FetchOffsets(ctx, "workers", []store.PartitionRef{f.orders[0]})
+		got, err := f.s.FetchOffsets(ctx, "workers", []domain.PartitionRef{f.orders[0]})
 		wantNoError(t, err)
 		if c := got[f.orders[0]]; c.Metadata == nil || *c.Metadata != "first" {
 			t.Errorf("the note is %v, want it unchanged by the caller", c.Metadata)

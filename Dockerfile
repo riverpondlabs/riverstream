@@ -5,11 +5,14 @@
 # flags and the environment variables.
 
 FROM golang:1.26-alpine AS build
+ARG VERSION=0.1.0
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /riverstream ./cmd/riverstream
+RUN CGO_ENABLED=0 go build -trimpath \
+    -ldflags="-s -w -X github.com/riverpondlabs/riverstream.Version=${VERSION}" \
+    -o /riverstream ./cmd/riverstream
 # The image runs as the distroless nonroot user (65532), which needs a data
 # directory of its own: a volume mounted over a root-owned one is not writable.
 RUN mkdir -p /out/data && touch /out/data/.keep && chown -R 65532:65532 /out/data

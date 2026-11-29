@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"github.com/riverpondlabs/riverstream/domain"
 	"log/slog"
 	"sync"
 
@@ -72,7 +73,7 @@ type GroupCoordinator interface {
 	Heartbeat(context.Context, coordinator.HeartbeatRequest) error
 	Leave(context.Context, coordinator.LeaveRequest) []coordinator.LeaveResult
 	Commit(context.Context, coordinator.CommitRequest) []coordinator.CommitResult
-	FetchOffsets(context.Context, string, []store.PartitionRef) (map[store.PartitionRef]store.CommittedOffset, error)
+	FetchOffsets(context.Context, string, []domain.PartitionRef) (map[domain.PartitionRef]store.CommittedOffset, error)
 	Describe(context.Context, []string) []coordinator.GroupDescription
 	List(context.Context, []string) ([]store.GroupSummary, error)
 	Delete(context.Context, []string) []coordinator.DeleteResult

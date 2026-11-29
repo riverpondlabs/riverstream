@@ -3,12 +3,14 @@ package store
 import (
 	"context"
 	"time"
+
+	"github.com/riverpondlabs/riverstream/domain"
 )
 
 // OffsetCommit is a position a consumer group commits to a partition.
 type OffsetCommit struct {
 	// Partition is the partition the position is on.
-	Partition PartitionRef
+	Partition domain.PartitionRef
 	// Offset is the position: the offset of the next record the group
 	// will read.
 	Offset int64
@@ -50,5 +52,5 @@ type OffsetStore interface {
 	// partition named it returns an entry, with Offset -1 when the group
 	// has committed nothing to it. With no partitions it returns every
 	// position the group committed.
-	FetchOffsets(ctx context.Context, group string, partitions []PartitionRef) (map[PartitionRef]CommittedOffset, error)
+	FetchOffsets(ctx context.Context, group string, partitions []domain.PartitionRef) (map[domain.PartitionRef]CommittedOffset, error)
 }

@@ -3,6 +3,7 @@ package coordinator
 import (
 	"context"
 	stderrors "errors"
+	"github.com/riverpondlabs/riverstream/domain"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -234,10 +235,10 @@ func TestANewMemberStartsANewRound(t *testing.T) {
 		// A member may still commit in the generation it is in while the
 		// group gathers: what it read before it rejoins is for it to hand
 		// over, and the position is how.
-		if _, err := backend.CreateStream(ctx, store.NewStream{Name: "orders", Partitions: 1}); err != nil {
+		if _, err := backend.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1}); err != nil {
 			t.Fatalf("CreateStream: %v", err)
 		}
-		position := store.OffsetCommit{Partition: store.PartitionRef{Stream: "orders", Partition: 0}, Offset: 3}
+		position := store.OffsetCommit{Partition: domain.PartitionRef{Stream: "orders", Partition: 0}, Offset: 3}
 		if committed := c.Commit(ctx, CommitRequest{Group: "g", MemberID: "a", Generation: 1, Commits: []store.OffsetCommit{position}}); committed[0].Err != nil {
 			t.Errorf("a commit while the group gathers: %v", committed[0].Err)
 		}
@@ -255,7 +256,7 @@ func TestANewMemberStartsANewRound(t *testing.T) {
 		}
 		// While the group waits for assignments, nothing may be
 		// committed: what was read is being assigned again.
-		committed := c.Commit(ctx, CommitRequest{Group: "g", MemberID: "a", Generation: 2, Commits: []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders", Partition: 0}, Offset: 1}}})
+		committed := c.Commit(ctx, CommitRequest{Group: "g", MemberID: "a", Generation: 2, Commits: []store.OffsetCommit{{Partition: domain.PartitionRef{Stream: "orders", Partition: 0}, Offset: 1}}})
 		if !stderrors.Is(committed[0].Err, errors.RebalanceInProgress) {
 			t.Errorf("a commit while the group waits for assignments: err = %v, want RebalanceInProgress", committed[0].Err)
 		}
@@ -564,7 +565,7 @@ func TestRequestsThatAreRefused(t *testing.T) {
 				return c.Sync(ctx, SyncRequest{Group: "missing", MemberID: "a", Generation: generation}).Err
 			}, errors.UnknownMember},
 			{"a commit of a member of a group that is not there", func() error {
-				return c.Commit(ctx, CommitRequest{Group: "missing", MemberID: "a", Generation: generation, Commits: []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders"}, Offset: 1}}})[0].Err
+				return c.Commit(ctx, CommitRequest{Group: "missing", MemberID: "a", Generation: generation, Commits: []store.OffsetCommit{{Partition: domain.PartitionRef{Stream: "orders"}, Offset: 1}}})[0].Err
 			}, errors.UnknownMember},
 			{"leaving a group that is not there", func() error {
 				return c.Leave(ctx, LeaveRequest{Group: "missing", Members: []LeavingMember{{MemberID: "a"}}})[0].Err
@@ -598,17 +599,17 @@ func TestRequestsThatAreRefused(t *testing.T) {
 				return c.Join(ctx, req).Err
 			}, errors.InconsistentProtocol},
 			{"a commit by a member that is not there", func() error {
-				return c.Commit(ctx, CommitRequest{Group: "g", MemberID: "nobody", Generation: generation, Commits: []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders"}, Offset: 1}}})[0].Err
+				return c.Commit(ctx, CommitRequest{Group: "g", MemberID: "nobody", Generation: generation, Commits: []store.OffsetCommit{{Partition: domain.PartitionRef{Stream: "orders"}, Offset: 1}}})[0].Err
 			}, errors.UnknownMember},
 			{"a commit of another generation", func() error {
-				return c.Commit(ctx, CommitRequest{Group: "g", MemberID: "a", Generation: generation + 1, Commits: []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders"}, Offset: 1}}})[0].Err
+				return c.Commit(ctx, CommitRequest{Group: "g", MemberID: "a", Generation: generation + 1, Commits: []store.OffsetCommit{{Partition: domain.PartitionRef{Stream: "orders"}, Offset: 1}}})[0].Err
 			}, errors.IllegalGeneration},
 			{"a commit of a note too long", func() error {
 				note := strings.Repeat("n", kafkaMaxOffsetMetadata+1)
-				return c.Commit(ctx, CommitRequest{Group: "g", MemberID: "a", Generation: generation, Commits: []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders"}, Offset: 1, Metadata: &note}}})[0].Err
+				return c.Commit(ctx, CommitRequest{Group: "g", MemberID: "a", Generation: generation, Commits: []store.OffsetCommit{{Partition: domain.PartitionRef{Stream: "orders"}, Offset: 1, Metadata: &note}}})[0].Err
 			}, errors.OffsetMetadataTooLarge},
 			{"a commit by someone who is not of a group that has members", func() error {
-				return c.Commit(ctx, CommitRequest{Group: "g", Generation: -1, Commits: []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders"}, Offset: 1}}})[0].Err
+				return c.Commit(ctx, CommitRequest{Group: "g", Generation: -1, Commits: []store.OffsetCommit{{Partition: domain.PartitionRef{Stream: "orders"}, Offset: 1}}})[0].Err
 			}, errors.UnknownMember},
 			{"a join with an id the group never gave", func() error {
 				req := joinOf("g", "made-up", "range")
@@ -634,11 +635,11 @@ func TestCommittedPositions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		c, backend := newCoordinator(t, Config{})
-		if _, err := backend.CreateStream(ctx, store.NewStream{Name: "orders", Partitions: 2}); err != nil {
+		if _, err := backend.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 2}); err != nil {
 			t.Fatalf("CreateStream: %v", err)
 		}
 		_, generation := settle(ctx, t, c, "g", "a")
-		orders0, orders7 := store.PartitionRef{Stream: "orders", Partition: 0}, store.PartitionRef{Stream: "orders", Partition: 7}
+		orders0, orders7 := domain.PartitionRef{Stream: "orders", Partition: 0}, domain.PartitionRef{Stream: "orders", Partition: 7}
 		note := "after the first"
 
 		// A position goes in when its partition is there. The others are
@@ -646,16 +647,16 @@ func TestCommittedPositions(t *testing.T) {
 		results := c.Commit(ctx, CommitRequest{Group: "g", MemberID: "a", Generation: generation, Commits: []store.OffsetCommit{
 			{Partition: orders0, Offset: 5, Metadata: &note},
 			{Partition: orders7, Offset: 1},
-			{Partition: store.PartitionRef{Stream: "missing", Partition: 0}, Offset: 1},
+			{Partition: domain.PartitionRef{Stream: "missing", Partition: 0}, Offset: 1},
 		}})
 		if results[0].Err != nil || !stderrors.Is(results[1].Err, errors.UnknownPartition) || !stderrors.Is(results[2].Err, errors.UnknownStream) {
 			t.Errorf("the commits came back as %+v", results)
 		}
-		committed, err := c.FetchOffsets(ctx, "g", []store.PartitionRef{orders0, {Stream: "orders", Partition: 1}})
+		committed, err := c.FetchOffsets(ctx, "g", []domain.PartitionRef{orders0, {Stream: "orders", Partition: 1}})
 		if err != nil || committed[orders0].Offset != 5 || committed[orders0].Metadata == nil || *committed[orders0].Metadata != note {
 			t.Errorf("orders-0 is %+v, %v; want offset 5 with its note", committed[orders0], err)
 		}
-		if c := committed[store.PartitionRef{Stream: "orders", Partition: 1}]; c.Offset != -1 {
+		if c := committed[domain.PartitionRef{Stream: "orders", Partition: 1}]; c.Offset != -1 {
 			t.Errorf("orders-1 is %+v, want it uncommitted", c)
 		}
 		all, err := c.FetchOffsets(ctx, "g", nil)
@@ -932,7 +933,7 @@ func TestEmptyGroupWithPositionsIsKept(t *testing.T) {
 		create(ctx, t, backend, "orders")
 		committed := c.Commit(ctx, CommitRequest{
 			Group: "g", MemberID: "a", Generation: 1,
-			Commits: []store.OffsetCommit{{Partition: store.PartitionRef{Stream: "orders", Partition: 0}, Offset: 1}},
+			Commits: []store.OffsetCommit{{Partition: domain.PartitionRef{Stream: "orders", Partition: 0}, Offset: 1}},
 		})
 		if committed[0].Err != nil {
 			t.Fatalf("Commit: %v", committed[0].Err)
@@ -993,7 +994,7 @@ func (c *Coordinator) held(name string) bool {
 // create makes a stream on the backend for a test's commits.
 func create(ctx context.Context, t *testing.T, backend *mem.Backend, name string) {
 	t.Helper()
-	if _, err := backend.CreateStream(ctx, store.NewStream{Name: name, Partitions: 1}); err != nil {
+	if _, err := backend.CreateStream(ctx, domain.NewStream{Name: name, Partitions: 1}); err != nil {
 		t.Fatalf("CreateStream: %v", err)
 	}
 }
