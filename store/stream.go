@@ -30,6 +30,12 @@ func NewStreamID() StreamID {
 	return id
 }
 
+// NewUUID returns an id that no other call gave: a random version 4 UUID,
+// in the form a stream's id takes.
+func NewUUID() string {
+	return formatUUID(NewStreamID())
+}
+
 const hexDigits = "0123456789abcdef"
 
 // formatUUID renders 16 bytes as 8-4-4-4-12 hex digits.
