@@ -40,8 +40,14 @@ func (e *Engine) RunMaintenance(ctx context.Context) error {
 
 // sweep runs one pass of maintenance over every stream.
 func (e *Engine) sweep(ctx context.Context) {
-	if err := e.SweepRetention(ctx); err != nil && ctx.Err() == nil {
-		e.log.Warn("retention sweep failed", "err", err)
+	err := e.SweepRetention(ctx)
+	e.maintenanceRuns.Add(1)
+	e.maintenanceLast.Store(time.Now().UnixNano())
+	if err != nil {
+		e.maintenanceFailures.Add(1)
+		if ctx.Err() == nil {
+			e.log.Warn("retention sweep failed", "err", err)
+		}
 	}
 }
 

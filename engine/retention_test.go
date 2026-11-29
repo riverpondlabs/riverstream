@@ -369,3 +369,13 @@ func TestRetentionKeepsTheActiveBatch(t *testing.T) {
 		t.Errorf("after a sweep with a one-byte limit the log runs from %d to %d, want 0 to 1", start, end)
 	}
 }
+
+// The maintenance loop's last pass is visible to the operations endpoint.
+func TestMaintenanceStats(t *testing.T) {
+	e, _ := newEngine(t, Config{})
+	e.sweep(context.Background())
+	got := e.Maintenance()
+	if got.Runs != 1 || got.Failures != 0 || got.LastRun.IsZero() {
+		t.Errorf("Maintenance = %+v, want one successful run with a time", got)
+	}
+}

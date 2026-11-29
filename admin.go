@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/riverpondlabs/riverstream/engine"
 	"github.com/riverpondlabs/riverstream/internal/metrics"
 )
 
@@ -125,6 +126,8 @@ type stats struct {
 	Streams    int            `json:"streams"`
 	Partitions int32          `json:"partitions"`
 	Groups     int            `json:"groups"`
+	// Maintenance is what the retention/compaction loop has done.
+	Maintenance engine.MaintenanceStats `json:"maintenance"`
 	metrics.Stats
 }
 
@@ -159,6 +162,7 @@ func (b *Broker) serveStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.Groups = len(groups)
+	out.Maintenance = b.engine.Maintenance()
 	w.Header().Set("Content-Type", "application/json")
 	encoder := json.NewEncoder(w)
 	encoder.SetIndent("", "  ")

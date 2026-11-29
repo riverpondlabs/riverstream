@@ -6,6 +6,8 @@ import (
 	"github.com/riverpondlabs/riverstream/domain"
 	"log/slog"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/riverpondlabs/riverstream/engine/coordinator"
 	"github.com/riverpondlabs/riverstream/store"
@@ -34,6 +36,36 @@ type Engine struct {
 	// request's context, such as a fetch waiting for records.
 	done      chan struct{}
 	closeOnce sync.Once
+
+	// maintenance counts the passes the maintenance loop has run, for the
+	// operations endpoint.
+	maintenanceRuns     atomic.Uint64
+	maintenanceFailures atomic.Uint64
+	maintenanceLast     atomic.Int64
+}
+
+// MaintenanceStats is what the maintenance loop has done.
+type MaintenanceStats struct {
+	// Runs is how many passes have run, and Failures how many ended with an
+	// error.
+	Runs     uint64 `json:"runs"`
+	Failures uint64 `json:"failures"`
+	// LastRun is when the latest pass started, or the zero time before one.
+	LastRun time.Time `json:"last_run"`
+}
+
+// Maintenance returns what the maintenance loop has done.
+func (e *Engine) Maintenance() MaintenanceStats {
+	last := e.maintenanceLast.Load()
+	var at time.Time
+	if last != 0 {
+		at = time.Unix(0, last).UTC()
+	}
+	return MaintenanceStats{
+		Runs:     e.maintenanceRuns.Load(),
+		Failures: e.maintenanceFailures.Load(),
+		LastRun:  at,
+	}
 }
 
 // New returns an engine over the backend. A zero field of the config takes
