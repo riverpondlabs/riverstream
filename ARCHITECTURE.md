@@ -174,6 +174,9 @@ the panics there are, are programming errors (a route registered twice). Logging
   than left unreachable by a user.
 - `internal/kafkaclient` is a small client of the wire built on kmsg, for the
   protocol's own tests and for the command line's admin commands.
+- `TestDependencyDirection` reads the import graph from `go list` and holds
+  the layers to this document; CI additionally fuzzes the record codec and
+  runs `govulncheck`.
 - IBM sarama is the compatibility reference, run at its default protocol
   version (2.8) and its newest (4.3): produce, consume, idempotent
   producers, admin operations, consumer groups through a rebalance, and
