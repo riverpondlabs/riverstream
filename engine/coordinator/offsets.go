@@ -3,10 +3,10 @@ package coordinator
 import (
 	"context"
 	stderrors "errors"
-	"github.com/riverpondlabs/riverstream/domain"
 	"time"
 	"unicode/utf8"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )

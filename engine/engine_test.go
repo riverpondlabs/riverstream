@@ -3,11 +3,11 @@ package engine
 import (
 	"context"
 	stderrors "errors"
-	"github.com/riverpondlabs/riverstream/domain"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/engine/coordinator"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"

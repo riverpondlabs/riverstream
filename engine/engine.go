@@ -3,12 +3,12 @@ package engine
 import (
 	"context"
 	"errors"
-	"github.com/riverpondlabs/riverstream/domain"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/engine/coordinator"
 	"github.com/riverpondlabs/riverstream/store"
 )

@@ -19,9 +19,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/riverpondlabs/riverstream/domain"
 	"testing"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
 )

@@ -3,12 +3,12 @@ package coordinator
 import (
 	"context"
 	stderrors "errors"
-	"github.com/riverpondlabs/riverstream/domain"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 	"github.com/riverpondlabs/riverstream/store/mem"

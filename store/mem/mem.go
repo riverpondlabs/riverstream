@@ -14,7 +14,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"github.com/riverpondlabs/riverstream/domain"
 	"maps"
 	"math"
 	"slices"
@@ -23,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"

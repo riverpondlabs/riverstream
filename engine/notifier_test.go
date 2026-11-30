@@ -1,8 +1,9 @@
 package engine
 
 import (
-	"github.com/riverpondlabs/riverstream/domain"
 	"testing"
+
+	"github.com/riverpondlabs/riverstream/domain"
 )
 
 // TestNotifierKeepsAChannelWhileReadersWait has the channel a partition's

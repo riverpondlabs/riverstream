@@ -4,12 +4,12 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
-	"github.com/riverpondlabs/riverstream/domain"
 	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store/mem"

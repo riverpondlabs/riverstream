@@ -1,7 +1,5 @@
 package store
 
-import ()
-
 import "context"
 
 // ProducerStore allocates the ids of idempotent producers. The sequence state

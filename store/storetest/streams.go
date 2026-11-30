@@ -3,10 +3,10 @@ package storetest
 import (
 	"context"
 	stderrors "errors"
-	"github.com/riverpondlabs/riverstream/domain"
 	"slices"
 	"testing"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"

@@ -3,11 +3,11 @@ package storetest
 import (
 	"bytes"
 	"context"
-	"github.com/riverpondlabs/riverstream/domain"
 	"slices"
 	"strconv"
 	"testing"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"

@@ -322,11 +322,6 @@ func (c *streamCache) remove(name string) {
 	delete(c.byName, name)
 }
 
-// drop forgets a stream's settings. It is called with the lock held.
-func (c *streamCache) drop(name string) {
-	delete(c.byName, name)
-}
-
 // ValidateStreamConfig reports whether the engine could make sense of a
 // stream's configuration, were it set: every entry the engine reads has to
 // hold a value it can take. It fails with errors.InvalidConfig. An entry the

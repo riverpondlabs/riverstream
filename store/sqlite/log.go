@@ -4,9 +4,9 @@ import (
 	"context"
 	"database/sql"
 	stderrors "errors"
-	"github.com/riverpondlabs/riverstream/domain"
 	"strings"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 )

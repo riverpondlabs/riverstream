@@ -2,9 +2,9 @@ package storetest
 
 import (
 	"context"
-	"github.com/riverpondlabs/riverstream/domain"
 	"testing"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )

@@ -4,10 +4,10 @@ import (
 	"context"
 	"database/sql"
 	stderrors "errors"
-	"github.com/riverpondlabs/riverstream/domain"
 	"strings"
 	"time"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 )
 

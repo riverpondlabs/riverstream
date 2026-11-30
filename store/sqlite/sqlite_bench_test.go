@@ -2,10 +2,10 @@ package sqlite
 
 import (
 	"context"
-	"github.com/riverpondlabs/riverstream/domain"
 	"path/filepath"
 	"testing"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
 )

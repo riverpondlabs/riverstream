@@ -8,9 +8,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/riverpondlabs/riverstream/domain"
-
 	"github.com/riverpondlabs/riverstream/auth"
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/engine"
 	"github.com/riverpondlabs/riverstream/protocol"
 	"github.com/riverpondlabs/riverstream/protocol/kafka"
@@ -113,18 +112,16 @@ type Admin struct {
 // DefaultConfig is the config a broker is made with by default: everything
 // in memory, and one Kafka listener on the loopback address.
 func DefaultConfig() Config {
+	nodeID := int32(defaultNodeID)
 	return Config{
 		Storage:   Storage{URL: "memory://"},
-		NodeID:    ptr(int32(1)),
+		NodeID:    &nodeID,
 		Listeners: []Listener{{Name: ProtocolKafka, Protocol: ProtocolKafka, Addr: "127.0.0.1:9092", MaxConnections: defaultMaxConnections}},
 	}
 }
 
 // defaultNodeID is the broker id a config that names none takes.
 const defaultNodeID = 1
-
-//go:fix inline
-func ptr[T any](v T) *T { return new(v) }
 
 // defaultMaxConnections bounds the listeners a config names no limit for at
 // the default, so that one client cannot open connections without end.

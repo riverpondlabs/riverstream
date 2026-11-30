@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	stderrors "errors"
-	"github.com/riverpondlabs/riverstream/domain"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 )
 
