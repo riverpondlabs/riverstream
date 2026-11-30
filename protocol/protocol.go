@@ -99,7 +99,7 @@ func ReadFrame(conn net.Conn, buf []byte, limits FrameLimits) ([]byte, error) {
 	for len(frame) < size {
 		want := min(Chunk, size-len(frame))
 		if cap(frame)-len(frame) < want {
-			grown := make([]byte, len(frame), len(frame)+want)
+			grown := make([]byte, len(frame), roomFor(cap(frame), len(frame)+want, size))
 			copy(grown, frame)
 			frame = grown
 		}
@@ -137,6 +137,19 @@ func WriteFrame(conn net.Conn, frame []byte, limits FrameLimits) error {
 		frame = frame[n:]
 	}
 	return nil
+}
+
+// roomFor is the capacity of a frame's buffer that has room for less than
+// need bytes of a frame of size: twice the room it has, at the least need and
+// at the most size.
+//
+// A frame that never arrives still has no more allocated for it than the
+// chunk in hand. One that arrives is no longer copied whole for every chunk
+// of it, which made the reading of a large frame a copying of its size
+// squared over two chunks: a hundred megabytes were copied eighty gigabytes'
+// worth to be read.
+func roomFor(have, need, size int) int {
+	return min(size, max(2*have, need))
 }
 
 // deadline is when a timeout of d from now ends, or none at all for zero.
