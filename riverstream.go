@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/riverpondlabs/riverstream/domain"
 	"log/slog"
+	"slices"
 	"sync"
+
+	"github.com/riverpondlabs/riverstream/domain"
 
 	"github.com/riverpondlabs/riverstream/auth"
 	"github.com/riverpondlabs/riverstream/engine"
@@ -237,12 +239,9 @@ func (c Config) kafkaFactory(deps ProtocolDeps) (protocol.Server, error) {
 		}
 		cfg.Auth = authenticator
 		if deps.Listener.TLS == nil {
-			for _, mechanism := range authenticator.Mechanisms() {
-				if mechanism == auth.Plain {
-					if deps.Logger != nil {
-						deps.Logger.Warn("a plaintext listener offers PLAIN SASL", "listener", deps.Listener.Name)
-					}
-					break
+			if slices.Contains(authenticator.Mechanisms(), auth.Plain) {
+				if deps.Logger != nil {
+					deps.Logger.Warn("a plaintext listener offers PLAIN SASL", "listener", deps.Listener.Name)
 				}
 			}
 		}
