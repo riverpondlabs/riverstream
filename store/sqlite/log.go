@@ -89,15 +89,68 @@ func recordsOf(raw []byte, first int64) ([]record.Record, error) {
 	return records, nil
 }
 
+// partitionAt finds a partition, and fails with errors.OffsetOutOfRange
+// unless offset is where a read may start: in its log, the end included.
+// It works on a transaction or on a pool.
+func partitionAt(ctx context.Context, q rowQuerier, ref domain.PartitionRef, offset int64) (partitionRow, error) {
+	p, err := partition(ctx, q, ref)
+	if err != nil {
+		return partitionRow{}, err
+	}
+	if offset < p.LogStartOffset || offset > p.LogEndOffset {
+		return partitionRow{}, errors.New(errors.OffsetOutOfRange, "offset %d is outside the log, which runs from %d to %d", offset, p.LogStartOffset, p.LogEndOffset)
+	}
+	return p, nil
+}
+
+// firstBatchAt finds the first batch whose last offset is at or past an
+// offset, by the index of last offsets. It completes a query's arguments:
+// the stream, the partition and the offset.
+const firstBatchAt = `
+			select first_offset from batches
+			where stream_id = ? and partition = ? and last_offset >= ?
+			order by last_offset limit 1`
+
+// The queries that walk a partition's batches name where the walk starts and
+// go on from there along the primary key, which is ordered by first offsets.
+// Written as "last_offset >= ?" alone, a walk would look as simple and cost
+// far more: the database has no statistics for the planner, which would then
+// take the primary key and look at every batch of the partition before the
+// one asked for. A test holds each query to its plan.
+const (
+	// readBatches is what a read walks, records included.
+	readBatches = `
+		select first_offset, last_offset, size_bytes, data
+		from batches
+		where stream_id = ? and partition = ? and first_offset >= (` + firstBatchAt + `)
+		order by first_offset`
+
+	// batchExtents is what a walk past the records reads: where each batch
+	// reaches and how large it is.
+	batchExtents = `
+		select first_offset, last_offset, size_bytes
+		from batches
+		where stream_id = ? and partition = ? and first_offset >= (` + firstBatchAt + `)
+		order by first_offset
+		limit ?`
+
+	// batchExtentsBefore walks back from an offset: the batches that end
+	// before it, the newest first. The batch the offset falls inside does
+	// not end before it.
+	batchExtentsBefore = `
+		select first_offset, last_offset, size_bytes
+		from batches
+		where stream_id = ? and partition = ? and first_offset < ? and last_offset < ?
+		order by first_offset desc
+		limit ?`
+)
+
 // Read returns whole batches from a partition.
 func (b *Backend) Read(ctx context.Context, ref domain.PartitionRef, offset int64, limit domain.ReadLimit) (domain.PartitionData, error) {
 	return read(ctx, b, func(tx *sql.Tx) (domain.PartitionData, error) {
-		p, err := partition(ctx, tx, ref)
+		p, err := partitionAt(ctx, tx, ref, offset)
 		if err != nil {
 			return domain.PartitionData{}, err
-		}
-		if offset < p.LogStartOffset || offset > p.LogEndOffset {
-			return domain.PartitionData{}, errors.New(errors.OffsetOutOfRange, "offset %d is outside the log, which runs from %d to %d", offset, p.LogStartOffset, p.LogEndOffset)
 		}
 		data := domain.PartitionData{Watermarks: p.Watermarks}
 		if offset == p.LogEndOffset {
@@ -105,11 +158,7 @@ func (b *Backend) Read(ctx context.Context, ref domain.PartitionRef, offset int6
 		}
 		// The batch that holds the offset is returned whole; a reader
 		// drops the records below the offset itself.
-		rows, err := tx.QueryContext(ctx, `
-			select first_offset, last_offset, size_bytes, data
-			from batches
-			where stream_id = ? and partition = ? and last_offset >= ?
-			order by first_offset`, p.streamID, ref.Partition, offset)
+		rows, err := tx.QueryContext(ctx, readBatches, p.streamID, ref.Partition, p.streamID, ref.Partition, offset)
 		if err != nil {
 			return domain.PartitionData{}, wrap(err)
 		}
@@ -138,6 +187,78 @@ func (b *Backend) Read(ctx context.Context, ref domain.PartitionRef, offset int6
 			}
 		}
 		return data, wrap(rows.Err())
+	})
+}
+
+// rowsQuerier is what a transaction and a pool have in common for a query
+// that returns rows.
+type rowsQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// Extents returns the extents of the batches from an offset on.
+func (b *Backend) Extents(ctx context.Context, ref domain.PartitionRef, offset int64, limit int) ([]domain.BatchExtent, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	return read(ctx, b, func(tx *sql.Tx) ([]domain.BatchExtent, error) {
+		p, err := partitionAt(ctx, tx, ref, offset)
+		if err != nil {
+			return nil, err
+		}
+		return extentsFrom(ctx, tx, p.streamID, ref.Partition, offset, limit)
+	})
+}
+
+// extentsFrom returns the extents of at most limit batches from the first one
+// at or after from, in offset order. It reads where each batch reaches and how
+// large it is, and no record: the walk is along the primary key, past the
+// records. The first batch is sought as a read seeks it.
+func extentsFrom(ctx context.Context, q rowsQuerier, streamID int64, partition int32, from int64, limit int) ([]domain.BatchExtent, error) {
+	rows, err := q.QueryContext(ctx, batchExtents, streamID, partition, streamID, partition, from, limit)
+	if err != nil {
+		return nil, wrap(err)
+	}
+	defer closeRows(rows)
+	var extents []domain.BatchExtent
+	for rows.Next() {
+		var x domain.BatchExtent
+		if err := rows.Scan(&x.First, &x.Last, &x.Size); err != nil {
+			return nil, wrap(err)
+		}
+		extents = append(extents, x)
+	}
+	return extents, wrap(rows.Err())
+}
+
+// ExtentsBefore returns the extents of the batches that end before an
+// offset, the newest first.
+func (b *Backend) ExtentsBefore(ctx context.Context, ref domain.PartitionRef, offset int64, limit int) ([]domain.BatchExtent, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	return read(ctx, b, func(tx *sql.Tx) ([]domain.BatchExtent, error) {
+		p, err := partitionAt(ctx, tx, ref, offset)
+		if err != nil {
+			return nil, err
+		}
+		// The batches are walked back from the offset along the primary
+		// key. The one that straddles the offset does not end before it,
+		// and is left out.
+		rows, err := tx.QueryContext(ctx, batchExtentsBefore, p.streamID, ref.Partition, offset, offset, limit)
+		if err != nil {
+			return nil, wrap(err)
+		}
+		defer closeRows(rows)
+		var extents []domain.BatchExtent
+		for rows.Next() {
+			var x domain.BatchExtent
+			if err := rows.Scan(&x.First, &x.Last, &x.Size); err != nil {
+				return nil, wrap(err)
+			}
+			extents = append(extents, x)
+		}
+		return extents, wrap(rows.Err())
 	})
 }
 

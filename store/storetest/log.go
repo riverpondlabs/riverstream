@@ -253,6 +253,95 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 		}
 	})
 
+	// A log with a hole in it, for the extents: [0-2], [4] and [5-8], with
+	// nothing at 3.
+	extentsLog := func(t *testing.T, s store.Store) (domain.PartitionRef, []*record.Batch) {
+		t.Helper()
+		create(ctx, t, s, "orders", nil)
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
+		b1, b2, b3 := batch(t, 3, 1), batch(t, 2, 2), batch(t, 4, 3)
+		for _, b := range []*record.Batch{b1, b2, b3} {
+			mustAppend(ctx, t, s, ref, b)
+		}
+		kept := oneRecordAt(t, 4, 9)
+		wantNoError(t, s.Replace(ctx, ref, 3, 5, []*record.Batch{kept}))
+		// Append moved a copy of the third batch to where it went.
+		return ref, []*record.Batch{b1, kept, b3.Rebased(5)}
+	}
+
+	t.Run("Extents", func(t *testing.T) {
+		s := open(t)
+		ref, batches := extentsLog(t, s)
+		whole := extents(batches...)
+		cases := []struct {
+			name   string
+			offset int64
+			limit  int
+			want   []domain.BatchExtent
+		}{
+			{"everything", 0, 3, whole},
+			{"a limit past the end", 0, 100, whole},
+			{"inside the first batch, which is first", 2, 3, whole},
+			{"a hole, where the batch after it is first", 3, 3, whole[1:]},
+			{"the start of a batch", 5, 3, whole[2:]},
+			{"inside the last batch", 8, 3, whole[2:]},
+			{"the log end, where there is nothing", 9, 3, nil},
+			{"room for one", 0, 1, whole[:1]},
+			{"room for two", 0, 2, whole[:2]},
+			{"no room", 0, 0, nil},
+			{"a limit that is not positive", 0, -1, nil},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				got, err := s.Extents(ctx, ref, c.offset, c.limit)
+				wantNoError(t, err)
+				if !slices.Equal(got, c.want) {
+					t.Errorf("Extents from %d, at most %d, returned %+v; want %+v", c.offset, c.limit, got, c.want)
+				}
+			})
+		}
+		for _, offset := range []int64{-1, 10} {
+			_, err := s.Extents(ctx, ref, offset, 3)
+			wantCode(t, err, errors.OffsetOutOfRange)
+		}
+	})
+
+	t.Run("ExtentsBefore", func(t *testing.T) {
+		s := open(t)
+		ref, batches := extentsLog(t, s)
+		// The newest first: the log read back.
+		newest := extents(batches[2], batches[1], batches[0])
+		cases := []struct {
+			name   string
+			offset int64
+			limit  int
+			want   []domain.BatchExtent
+		}{
+			{"before the log end", 9, 3, newest},
+			{"room for one, before the log end", 9, 1, newest[:1]},
+			{"room for one, before a batch of one record", 5, 1, newest[1:2]},
+			{"before the start of a batch, which is not before it", 5, 3, newest[1:]},
+			{"inside a batch, which does not end before the offset", 8, 3, newest[1:]},
+			{"before a hole", 3, 3, newest[2:]},
+			{"before the log start, where there is nothing", 0, 3, nil},
+			{"no room", 9, 0, nil},
+			{"a limit that is not positive", 9, -1, nil},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				got, err := s.ExtentsBefore(ctx, ref, c.offset, c.limit)
+				wantNoError(t, err)
+				if !slices.Equal(got, c.want) {
+					t.Errorf("ExtentsBefore %d, at most %d, returned %+v; want %+v", c.offset, c.limit, got, c.want)
+				}
+			})
+		}
+		for _, offset := range []int64{-1, 10} {
+			_, err := s.ExtentsBefore(ctx, ref, offset, 3)
+			wantCode(t, err, errors.OffsetOutOfRange)
+		}
+	})
+
 	t.Run("UnknownPartition", func(t *testing.T) {
 		s := open(t)
 		create(ctx, t, s, "orders", nil)
@@ -268,6 +357,14 @@ func testLog(t *testing.T, open func(*testing.T) store.Store) {
 			}},
 			{"Read", func(ref domain.PartitionRef) error {
 				_, err := s.Read(ctx, ref, 0, domain.ReadLimit{MaxBytes: 1})
+				return err
+			}},
+			{"Extents", func(ref domain.PartitionRef) error {
+				_, err := s.Extents(ctx, ref, 0, 1)
+				return err
+			}},
+			{"ExtentsBefore", func(ref domain.PartitionRef) error {
+				_, err := s.ExtentsBefore(ctx, ref, 0, 1)
 				return err
 			}},
 			{"Watermarks", func(ref domain.PartitionRef) error { _, err := s.Watermarks(ctx, ref); return err }},

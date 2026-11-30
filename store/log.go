@@ -40,6 +40,21 @@ type LogStore interface {
 	// Watermarks returns the bounds of the partition's log.
 	Watermarks(ctx context.Context, ref domain.PartitionRef) (domain.Watermarks, error)
 
+	// Extents returns the extents of the batches from offset on, in offset
+	// order. The first is the batch that holds offset, or the first batch
+	// after offset if no batch holds it, as Read starts with it. At most
+	// limit batches are returned, and none when limit is not positive. The
+	// records are not read. offset must lie where Read takes it, or Extents
+	// fails with errors.OffsetOutOfRange.
+	Extents(ctx context.Context, ref domain.PartitionRef, offset int64, limit int) ([]domain.BatchExtent, error)
+
+	// ExtentsBefore returns the extents of the batches that end before
+	// offset, the newest first. At most limit batches are returned, and none
+	// when limit is not positive. The records are not read. offset must lie
+	// where Read takes it, or ExtentsBefore fails with
+	// errors.OffsetOutOfRange.
+	ExtentsBefore(ctx context.Context, ref domain.PartitionRef, offset int64, limit int) ([]domain.BatchExtent, error)
+
 	// WatermarksMany returns the bounds of each partition named, in the
 	// order named. A partition that is not there has its error in its
 	// place, and the others are still told of.

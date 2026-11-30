@@ -389,6 +389,57 @@ func (b *Backend) WatermarksMany(_ context.Context, refs []domain.PartitionRef) 
 	return out, nil
 }
 
+// Extents returns the extents of the batches from an offset on.
+func (b *Backend) Extents(_ context.Context, ref domain.PartitionRef, offset int64, limit int) ([]domain.BatchExtent, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if err := b.open(); err != nil {
+		return nil, err
+	}
+	p, err := b.partition(ref)
+	if err != nil {
+		return nil, err
+	}
+	if offset < p.start || offset > p.end {
+		return nil, errors.New(errors.OffsetOutOfRange, "offset %d is outside [%d, %d)", offset, p.start, p.end)
+	}
+	var out []domain.BatchExtent
+	// The batch that holds the offset is first, as a read starts with it.
+	for i := sort.Search(len(p.batches), func(i int) bool { return p.batches[i].LastOffset() >= offset }); i < len(p.batches) && len(out) < limit; i++ {
+		out = append(out, extentOf(p.batches[i]))
+	}
+	return out, nil
+}
+
+// ExtentsBefore returns the extents of the batches that end before an
+// offset, the newest first.
+func (b *Backend) ExtentsBefore(_ context.Context, ref domain.PartitionRef, offset int64, limit int) ([]domain.BatchExtent, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if err := b.open(); err != nil {
+		return nil, err
+	}
+	p, err := b.partition(ref)
+	if err != nil {
+		return nil, err
+	}
+	if offset < p.start || offset > p.end {
+		return nil, errors.New(errors.OffsetOutOfRange, "offset %d is outside [%d, %d)", offset, p.start, p.end)
+	}
+	var out []domain.BatchExtent
+	// The batches are taken back from the one before the offset: the one
+	// that holds the offset does not end before it.
+	for i := sort.Search(len(p.batches), func(i int) bool { return p.batches[i].LastOffset() >= offset }) - 1; i >= 0 && len(out) < limit; i-- {
+		out = append(out, extentOf(p.batches[i]))
+	}
+	return out, nil
+}
+
+// extentOf is where a batch reaches and how large it is.
+func extentOf(batch *record.Batch) domain.BatchExtent {
+	return domain.BatchExtent{First: batch.BaseOffset(), Last: batch.LastOffset(), Size: batch.Size()}
+}
+
 // OffsetForTimestamp returns the first record at or after a timestamp.
 func (b *Backend) OffsetForTimestamp(_ context.Context, ref domain.PartitionRef, timestamp int64) (int64, int64, bool, error) {
 	b.mu.RLock()

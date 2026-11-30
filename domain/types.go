@@ -148,6 +148,16 @@ type ReadLimit struct {
 	MinOneBatch bool
 }
 
+// BatchExtent is where a batch reaches and how large it is, without its
+// records. It is what a caller that works out what to read, or what to
+// remove, needs of a batch; the records themselves are read after.
+type BatchExtent struct {
+	// First is the offset of the batch's first record, and Last of its last.
+	First, Last int64
+	// Size is the batch's encoded size in bytes.
+	Size int
+}
+
 // PartitionData is what a read returns: a partition's watermarks and the
 // batches read from it, as of one moment. The batches are the backend's own
 // and must not be modified: a caller that needs to change one makes a copy

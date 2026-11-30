@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -450,6 +451,68 @@ func TestCorruptStoredBatch(t *testing.T) {
 	}
 	if _, err := s.Read(ctx, ref, 0, domain.ReadLimit{MaxBytes: 1 << 20}); !stderrors.Is(err, errors.CorruptRecord) {
 		t.Fatalf("Read of a corrupt batch = %v, want a corrupt record", err)
+	}
+}
+
+// plan is how the database answers a query: a line for each step of it.
+func plan(t *testing.T, s *Backend, query string, args ...any) []string {
+	t.Helper()
+	rows, err := s.reads.QueryContext(context.Background(), "explain query plan "+query, args...)
+	if err != nil {
+		t.Fatalf("explain the plan of %q: %v", query, err)
+	}
+	defer rows.Close()
+	var lines []string
+	for rows.Next() {
+		var id, parent, other int
+		var detail string
+		if err := rows.Scan(&id, &parent, &other, &detail); err != nil {
+			t.Fatalf("read a plan: %v", err)
+		}
+		lines = append(lines, detail)
+	}
+	return lines
+}
+
+// Every walk of a partition's batches starts where it is asked to. The
+// database keeps no statistics for its planner, and a search of the batches by
+// stream and partition alone, however natural it looks, walks past every batch
+// of the partition before the one asked for: a read at the end of a long
+// partition took seconds, and held a reader's connection all the while.
+func TestAWalkOfTheBatchesStartsWhereItIsAskedTo(t *testing.T) {
+	s := openFile(t)
+	var (
+		stream    int64 = 1
+		partition int32 = 0
+		from, n   int64 = 0, 1
+	)
+	queries := []struct {
+		name  string
+		query string
+		args  []any
+	}{
+		{"a read", readBatches, []any{stream, partition, stream, partition, from}},
+		{"extents", batchExtents, []any{stream, partition, stream, partition, from, n}},
+		{"extents back from an offset", batchExtentsBefore, []any{stream, partition, from, from, n}},
+	}
+	for _, q := range queries {
+		t.Run(q.name, func(t *testing.T) {
+			lines := plan(t, s, q.query, q.args...)
+			seeks := false
+			for _, line := range lines {
+				switch {
+				case strings.Contains(line, "TEMP B-TREE"):
+					t.Errorf("the plan sorts what it walks: %q", line)
+				case strings.HasPrefix(line, "SEARCH batches USING PRIMARY KEY (stream_id=? AND partition=?)"):
+					t.Errorf("the plan walks the partition from its start: %q", line)
+				case strings.Contains(line, "first_offset>"), strings.Contains(line, "first_offset<"), strings.Contains(line, "batches_by_last_offset"):
+					seeks = true
+				}
+			}
+			if !seeks {
+				t.Errorf("the plan seeks nothing:\n%s", strings.Join(lines, "\n"))
+			}
+		})
 	}
 }
 

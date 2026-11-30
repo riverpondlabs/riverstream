@@ -108,6 +108,16 @@ func offsets(data domain.PartitionData) []int64 {
 	return out
 }
 
+// extents returns where each batch reaches and how large it is, as the
+// batches were built.
+func extents(batches ...*record.Batch) []domain.BatchExtent {
+	out := make([]domain.BatchExtent, len(batches))
+	for i, b := range batches {
+		out[i] = domain.BatchExtent{First: b.BaseOffset(), Last: b.LastOffset(), Size: b.Size()}
+	}
+	return out
+}
+
 // wantCode fails unless err carries the code, which is passed as one of the
 // errs codes: wantCode(t, err, errors.UnknownStream).
 func wantCode(t *testing.T, err, want error) {
