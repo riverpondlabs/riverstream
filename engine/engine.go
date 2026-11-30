@@ -26,10 +26,11 @@ type Engine struct {
 	store  store.Store
 	cache  streamCache
 	notify notifier
-	// configLocks serializes reading and changing one stream's
-	// configuration, so that a read does not cache a value an alter is
-	// replacing, without holding up every other stream.
-	configLocks sync.Map
+	// locks serializes reading and changing one stream's configuration, so
+	// that a read does not cache a value an alter is replacing, without
+	// holding up every other stream. A stream is locked while it is asked
+	// for, and no longer.
+	locks streamLocks
 	// groups runs the consumer groups.
 	groups *coordinator.Coordinator
 	// done is closed by Close, which ends waits that are not tied to a

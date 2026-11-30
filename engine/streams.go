@@ -79,9 +79,7 @@ func (e *Engine) CreateStream(ctx context.Context, req CreateStreamRequest) (dom
 	if err != nil {
 		return domain.Stream{}, err
 	}
-	lock := e.configLock(req.Name)
-	lock.Lock()
-	defer lock.Unlock()
+	defer e.locks.take(req.Name)()
 	stream, err := e.store.CreateStream(ctx, domain.NewStream{Name: req.Name, Partitions: partitions, Config: req.Config})
 	if err != nil {
 		return domain.Stream{}, err
@@ -92,9 +90,7 @@ func (e *Engine) CreateStream(ctx context.Context, req CreateStreamRequest) (dom
 
 // DeleteStream removes a stream with its records.
 func (e *Engine) DeleteStream(ctx context.Context, name string) error {
-	lock := e.configLock(name)
-	lock.Lock()
-	defer lock.Unlock()
+	defer e.locks.take(name)()
 	err := e.store.DeleteStream(ctx, name)
 	e.cache.remove(name)
 	return err
@@ -176,9 +172,7 @@ func (e *Engine) AlterStreamConfig(ctx context.Context, name string, ops []domai
 	// The settings are worked out from the configuration as it will be,
 	// and no reader of the same stream may cache the old value between
 	// the read and the write.
-	lock := e.configLock(name)
-	lock.Lock()
-	defer lock.Unlock()
+	defer e.locks.take(name)()
 
 	current, err := e.store.GetStreamConfig(ctx, name)
 	if err != nil {
@@ -193,10 +187,60 @@ func (e *Engine) AlterStreamConfig(ctx context.Context, name string, ops []domai
 	return config, err
 }
 
-// configLock is the lock of one stream's configuration.
-func (e *Engine) configLock(name string) *sync.Mutex {
-	lock, _ := e.configLocks.LoadOrStore(name, &sync.Mutex{})
-	return lock.(*sync.Mutex)
+// streamLocks holds the lock of one stream's configuration, for as long as a
+// request holds it or waits for it. A name that nobody asks for holds nothing,
+// whichever name it is: a client may name any number of streams that are not
+// there, and a lock per name that was never let go grew with them.
+type streamLocks struct {
+	mu   sync.Mutex
+	held map[string]*streamLock
+}
+
+// streamLock is the lock of one stream's configuration, with how many
+// requests hold it or wait for it.
+type streamLock struct {
+	mu sync.Mutex
+	by int
+}
+
+// take holds the lock of the stream named, and returns what lets it go. It
+// is safe to let go more than once.
+func (l *streamLocks) take(name string) func() {
+	l.mu.Lock()
+	lock, ok := l.held[name]
+	if !ok {
+		lock = &streamLock{}
+		if l.held == nil {
+			l.held = map[string]*streamLock{}
+		}
+		l.held[name] = lock
+	}
+	lock.by++
+	l.mu.Unlock()
+
+	lock.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			lock.mu.Unlock()
+			l.mu.Lock()
+			lock.by--
+			if lock.by == 0 {
+				// The last one done with it takes it out of the
+				// table: a name is kept for no longer than it is
+				// asked for.
+				delete(l.held, name)
+			}
+			l.mu.Unlock()
+		})
+	}
+}
+
+// taken is how many streams are locked right now. It is for a test.
+func (l *streamLocks) taken() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.held)
 }
 
 // applyOps returns the configuration as it is once the changes are applied
@@ -221,9 +265,7 @@ func applyOps(config map[string]string, ops []domain.ConfigOp) map[string]string
 // first time they are asked for, and again after a change made through the
 // engine.
 func (e *Engine) settingsOf(ctx context.Context, name string) (streamSettings, error) {
-	lock := e.configLock(name)
-	lock.Lock()
-	defer lock.Unlock()
+	defer e.locks.take(name)()
 	if s, ok := e.cache.get(name); ok {
 		return s, nil
 	}

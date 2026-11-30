@@ -3,7 +3,9 @@ package engine
 import (
 	"context"
 	stderrors "errors"
+	"fmt"
 	"github.com/riverpondlabs/riverstream/domain"
+	"sync"
 	"testing"
 	"time"
 
@@ -210,6 +212,81 @@ func TestAStreamDeletedBehindTheEnginesBack(t *testing.T) {
 	}
 	if _, err := e.settingsOf(ctx, "orders"); !stderrors.Is(err, errors.UnknownStream) {
 		t.Errorf("the engine still has the settings of a deleted stream: %v", err)
+	}
+}
+
+// A stream's lock is held while the stream is asked for, and no longer. A
+// client may produce to any number of names that are no stream's, and each of
+// them was locked for good: the engine grew with every name a client sent.
+func TestANameIsLockedOnlyWhileItIsAskedFor(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+	ghost := func(name string) {
+		e.Produce(ctx, ProduceRequest{Streams: []ProduceStream{{Name: name, Partitions: []ProducePartition{{Batches: []*record.Batch{one("k", "v")}}}}}})
+	}
+	for i := range 100 {
+		ghost(fmt.Sprintf("no-such-stream-%d", i))
+	}
+	if got := e.locks.taken(); got != 0 {
+		t.Errorf("%d locks are held for names that are no stream's", got)
+	}
+
+	// A stream is locked while it is made, read and altered, and let go
+	// with each.
+	create(ctx, t, e, "orders", 1, nil)
+	produce(ctx, t, e, "orders", 0, one("k", "v"))
+	if _, err := e.AlterStreamConfig(ctx, "orders", []domain.ConfigOp{{Name: ConfigRetentionMS, Op: domain.ConfigSet, Value: "60000"}}); err != nil {
+		t.Fatalf("AlterStreamConfig: %v", err)
+	}
+	if got := e.locks.taken(); got != 0 {
+		t.Errorf("%d locks are held with no request in hand", got)
+	}
+	// Letting a lock go twice lets it go once.
+	unlock := e.locks.take("orders")
+	unlock()
+	unlock()
+	if got := e.locks.taken(); got != 0 {
+		t.Errorf("a lock let go twice is %d locks", got)
+	}
+	if err := e.DeleteStream(ctx, "orders"); err != nil {
+		t.Fatalf("DeleteStream: %v", err)
+	}
+	ghost("orders")
+	if got := e.locks.taken(); got != 0 {
+		t.Errorf("%d locks are held for a stream that was deleted", got)
+	}
+}
+
+// With many requests taking and letting go one stream's lock at once, each
+// lets it go, and none is left held.
+func TestStreamLocksAreLetGoUnderContention(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+	create(ctx, t, e, "orders", 1, nil)
+
+	const goroutines, each = 8, 200
+	var wg sync.WaitGroup
+	for g := range goroutines {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range each {
+				switch g % 4 {
+				case 0:
+					_, _ = e.settingsOf(ctx, "orders")
+				case 1:
+					_, _ = e.AlterStreamConfig(ctx, "orders", []domain.ConfigOp{{Name: ConfigRetentionMS, Op: domain.ConfigSet, Value: "60000"}})
+				case 2:
+					appendRecord(ctx, e, "orders", 0, "k", "v")
+				default:
+					e.locks.take("orders")()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if got := e.locks.taken(); got != 0 {
+		t.Errorf("%d locks are held once every request is done", got)
 	}
 }
 
