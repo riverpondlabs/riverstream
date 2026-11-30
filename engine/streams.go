@@ -85,6 +85,8 @@ func (e *Engine) CreateStream(ctx context.Context, req CreateStreamRequest) (dom
 		return domain.Stream{}, err
 	}
 	e.cache.put(req.Name, settings)
+	// A stream made anew under a name is not where compaction left it.
+	e.compacted.forgetStream(req.Name)
 	return stream, nil
 }
 
@@ -93,6 +95,7 @@ func (e *Engine) DeleteStream(ctx context.Context, name string) error {
 	defer e.locks.take(name)()
 	err := e.store.DeleteStream(ctx, name)
 	e.cache.remove(name)
+	e.compacted.forgetStream(name)
 	return err
 }
 

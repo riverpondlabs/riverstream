@@ -12,6 +12,7 @@ import (
 
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
+	"github.com/riverpondlabs/riverstream/store/mem"
 )
 
 // tombstone is a batch of one record with a key and no value, which removes
@@ -323,12 +324,17 @@ func TestCompactionAcrossWindows(t *testing.T) {
 	}
 }
 
-// TestRetentionBySizeAcrossWindows has a size retention that reads the log
-// in more than one window keep the newest records that fit, as one read of
-// the whole log does.
+// TestRetentionBySizeAcrossWindows has a size retention that walks the log
+// back in more than one window keep the newest records that fit, as one walk
+// of the whole log does, and read no record to do it: the whole log used to
+// be read for its records, every pass, to learn where its tail begins.
 func TestRetentionBySizeAcrossWindows(t *testing.T) {
 	ctx := context.Background()
-	e, _ := newEngine(t, Config{})
+	s := &countingStore{Store: mem.New()}
+	e, err := New(Config{}, s)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 	batch := one("k", "v")
 	create(ctx, t, e, "sized", 1, map[string]string{
 		"retention.ms":    "-1",
@@ -341,8 +347,10 @@ func TestRetentionBySizeAcrossWindows(t *testing.T) {
 	}
 	produce(ctx, t, e, "sized", 0, batches...)
 
-	defer func(was int) { compactReadBytes = was }(compactReadBytes)
-	compactReadBytes = 2*batch.Size() + 1
+	// A window that holds two batches, so that the walk back is split
+	// many times over.
+	defer func(was int) { extentWindow = was }(extentWindow)
+	extentWindow = 2
 
 	if err := e.SweepRetention(ctx); err != nil {
 		t.Fatalf("SweepRetention: %v", err)
@@ -352,6 +360,97 @@ func TestRetentionBySizeAcrossWindows(t *testing.T) {
 	// eight before them are gone.
 	if start, end := watermarks(ctx, t, e, "sized", 0); start != 8 || end != 10 {
 		t.Errorf("after retention the log runs from %d to %d, want 8 to 10", start, end)
+	}
+	if read := s.bytes.Load(); read != 0 {
+		t.Errorf("retention by size read %d bytes of records to learn where the log's tail begins", read)
+	}
+}
+
+// A compaction pass reads the whole partition, so a partition is compacted
+// again only once it has taken as many records as the last pass left it. The
+// pass used to run every time, and read the partition twice to find nothing
+// to do.
+func TestCompactionWaitsForRecordsToCompact(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+	create(ctx, t, e, "compact", 1, map[string]string{"cleanup.policy": "compact"})
+	// An older and a newer record for a key, and an active batch after
+	// them: the first pass drops the older one.
+	produce(ctx, t, e, "compact", 0, one("k", "old"), one("k", "new"), one("a", "active"))
+
+	// held is every record the log holds, read from where it starts.
+	held := func(t *testing.T) []record.Record {
+		t.Helper()
+		start, _ := watermarks(ctx, t, e, "compact", 0)
+		records, _ := read(ctx, t, e, "compact", 0, start)
+		return records
+	}
+	sweep := func(t *testing.T) {
+		t.Helper()
+		if err := e.SweepRetention(ctx); err != nil {
+			t.Fatalf("SweepRetention: %v", err)
+		}
+	}
+
+	sweep(t)
+	if got := offsets(held(t)); !equalInts(got, []int64{1, 2}) {
+		t.Fatalf("after the first pass the records are at %v, want 1 and 2", got)
+	}
+
+	// Another record for the key. The partition has grown by a third,
+	// which is less than half of it: the pass leaves the partition alone,
+	// and the key's earlier record is there still.
+	produce(ctx, t, e, "compact", 0, one("k", "newer"))
+	sweep(t)
+	if got := offsets(held(t)); !equalInts(got, []int64{1, 2, 3}) {
+		t.Errorf("after a pass that had too little to do the records are at %v, want 1, 2 and 3", got)
+	}
+
+	// One record more is half of the partition: the pass runs, and drops
+	// the key's earlier record.
+	produce(ctx, t, e, "compact", 0, one("b", "active"))
+	sweep(t)
+	if got := offsets(held(t)); !equalInts(got, []int64{2, 3, 4}) {
+		t.Errorf("after a pass that had enough to do the records are at %v, want 2, 3 and 4", got)
+	}
+}
+
+// A stream made anew under a name is compacted as one compaction has never
+// seen, wherever compaction left the old one: it is not made to wait for the
+// records the old one had.
+func TestCompactionForgetsAStreamThatIsGone(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+	create(ctx, t, e, "compact", 1, map[string]string{"cleanup.policy": "compact"})
+	var old []*record.Batch
+	for i := range 4 {
+		old = append(old, one("k", fmt.Sprintf("old%d", i)))
+	}
+	old = append(old, one("last", "old"))
+	produce(ctx, t, e, "compact", 0, old...)
+	if err := e.SweepRetention(ctx); err != nil {
+		t.Fatalf("SweepRetention: %v", err)
+	}
+
+	// Deleted behind the engine's back, and made again: its partitions are
+	// not where compaction left them.
+	if err := e.store.DeleteStream(ctx, "compact"); err != nil {
+		t.Fatalf("delete behind the engine's back: %v", err)
+	}
+	create(ctx, t, e, "compact", 1, map[string]string{"cleanup.policy": "compact"})
+	// Eight batches, the first two for one key: the first is not the
+	// latest of it.
+	var anew []*record.Batch
+	anew = append(anew, one("k", "first"), one("k", "second"))
+	for i := range 6 {
+		anew = append(anew, one(fmt.Sprintf("n%d", i), "new"))
+	}
+	produce(ctx, t, e, "compact", 0, anew...)
+	if err := e.SweepRetention(ctx); err != nil {
+		t.Fatalf("SweepRetention: %v", err)
+	}
+	if start, end := watermarks(ctx, t, e, "compact", 0); start != 1 || end != 8 {
+		t.Errorf("after the stream was made again the log runs from %d to %d, want 1 to 8", start, end)
 	}
 }
 

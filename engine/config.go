@@ -9,9 +9,10 @@
 // protocol's errors.
 //
 // The engine keeps no state of its own that a restart loses. Everything a
-// request needs is read from the backend, apart from two things that are
+// request needs is read from the backend, apart from three things that are
 // only useful in the process: the settings of streams that were asked for,
-// and the notes that wake a waiting reader when a stream gets records.
+// the notes that wake a waiting reader when a stream gets records, and where
+// compaction last left each compacted partition.
 package engine
 
 import (

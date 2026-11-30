@@ -26,6 +26,9 @@ type Engine struct {
 	store  store.Store
 	cache  streamCache
 	notify notifier
+	// compacted is where compaction last left each partition it has
+	// compacted, which says when the partition is to be compacted again.
+	compacted compactionMarks
 	// locks serializes reading and changing one stream's configuration, so
 	// that a read does not cache a value an alter is replacing, without
 	// holding up every other stream. A stream is locked while it is asked

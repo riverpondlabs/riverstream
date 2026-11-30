@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/domain"
@@ -122,49 +123,42 @@ func (e *Engine) expireByTime(ctx context.Context, ref domain.PartitionRef, rete
 }
 
 // expireBySize removes the oldest records until what is left fits in the
-// size. The log is read a window at a time, so that a large partition is
-// not held in memory at once to find where its tail begins.
+// size. The log is walked back from its end, a window of batches at a time,
+// until the batches kept fill the size. The walk looks at where each batch
+// reaches and how large it is: it reads no record, and goes no further back
+// than what is kept, however long the log is.
 func (e *Engine) expireBySize(ctx context.Context, ref domain.PartitionRef, limit int64) error {
 	w, err := e.store.Watermarks(ctx, ref)
 	if err != nil || w.SizeBytes <= limit || w.LogEndOffset == w.LogStartOffset {
 		return err
 	}
-	// What the whole log holds, and where each batch starts, read a
-	// window at a time. The newest batches are kept until the next one
-	// would not fit, which is found by walking the batches back from the
-	// end once their sizes are known.
-	var starts []int64
-	var sizes []int64
-	for offset := w.LogStartOffset; offset < w.LogEndOffset; {
-		data, readErr := e.store.Read(ctx, ref, offset, domain.ReadLimit{MaxBytes: compactReadBytes, MinOneBatch: true})
-		if readErr != nil {
-			return readErr
+	// The newest batches are kept until the next one would not fit, found
+	// by walking the batches back from the end once their sizes are known.
+	// The oldest kept batch is where the log is to start, and everything
+	// before it goes.
+	var extents []domain.BatchExtent
+	start, kept, batches := w.LogEndOffset, int64(0), 0
+walk:
+	for offset := w.LogEndOffset; offset > w.LogStartOffset; {
+		extents, err = e.store.ExtentsBefore(ctx, ref, offset, extentWindow)
+		if err != nil {
+			return err
 		}
-		if len(data.Batches) == 0 {
+		if len(extents) == 0 {
 			break
 		}
-		for _, b := range data.Batches {
-			starts = append(starts, b.BaseOffset())
-			sizes = append(sizes, int64(b.Size()))
-			offset = b.LastOffset() + 1
+		for _, x := range extents {
+			// The newest batch is the active one: a retention limit
+			// smaller than it does not remove it, as a Kafka broker
+			// keeps its active segment. The log then exceeds the
+			// limit until newer batches push it out.
+			if batches > 0 && kept+int64(x.Size) > limit {
+				break walk
+			}
+			kept, start, batches, offset = kept+int64(x.Size), x.First, batches+1, x.First
 		}
 	}
-	start := w.LogEndOffset
-	var kept int64
-	for i := len(sizes) - 1; i >= 0; i-- {
-		if kept+sizes[i] > limit {
-			break
-		}
-		kept += sizes[i]
-		start = starts[i]
-	}
-	// The newest batch is the active one: a retention limit smaller than it
-	// does not remove it, as a Kafka broker keeps its active segment. The
-	// log then exceeds the limit until newer batches push it out.
-	if start == w.LogEndOffset && len(starts) > 0 {
-		start = starts[len(starts)-1]
-	}
-	if start <= w.LogStartOffset {
+	if batches == 0 || start <= w.LogStartOffset {
 		return nil
 	}
 	_, err = e.store.Truncate(ctx, ref, start)
@@ -189,6 +183,12 @@ func (e *Engine) compact(ctx context.Context, ref domain.PartitionRef) error {
 	if w.LogEndOffset-w.LogStartOffset < 2 {
 		return nil
 	}
+	// A pass reads the whole partition, twice, and one that finds nothing
+	// to do is all cost. A partition is read again once it has taken as
+	// many records as compaction last left it.
+	if !e.compacted.due(ref, w) {
+		return nil
+	}
 
 	// Pass one: where each key's latest record is, over the whole log. The
 	// keys are copied, as the batch they were read in is let go with its
@@ -200,14 +200,23 @@ func (e *Engine) compact(ctx context.Context, ref domain.PartitionRef) error {
 	if active <= w.LogStartOffset {
 		// One batch holds the whole log, or nothing does: the active
 		// batch is never cleaned.
+		e.compacted.left(ref, w)
 		return nil
 	}
+	if err := e.rewriteBefore(ctx, ref, w, active, latest); err != nil {
+		return err
+	}
+	e.compacted.left(ref, w)
+	return nil
+}
 
-	// Pass two: rewrite what lies before the active batch, a window of
-	// batches at a time. The survivors of a window are packed together, as
-	// they were when the whole log was rewritten at once, so that many
-	// small batches of a few surviving records each become a few large
-	// ones. A window where every record survives is left as it is.
+// rewriteBefore is compaction's second pass: what lies before the active
+// batch is rewritten, a window of batches at a time. The survivors of a
+// window are packed together, as they were when the whole log was rewritten
+// at once, so that many small batches of a few surviving records each become
+// a few large ones. A window where every record survives is left as it is.
+// latest is where each key's latest record is.
+func (e *Engine) rewriteBefore(ctx context.Context, ref domain.PartitionRef, w domain.Watermarks, active int64, latest map[string]int64) error {
 	offset := w.LogStartOffset
 	for offset < active {
 		data, err := e.store.Read(ctx, ref, offset, domain.ReadLimit{MaxBytes: compactReadBytes, MinOneBatch: true})
@@ -255,6 +264,51 @@ func (e *Engine) compact(ctx context.Context, ref domain.PartitionRef) error {
 		offset = windowEnd
 	}
 	return nil
+}
+
+// minCompactable is how much of a compacted partition must be records no
+// pass has compacted, as one part in so many of the log, before a pass
+// compacts it again. It is Kafka's min.cleanable.dirty.ratio, a half.
+const minCompactable = 2
+
+// compactionMarks is where compaction last left each partition it has
+// compacted: the log end offset at the time.
+type compactionMarks struct {
+	mu   sync.Mutex
+	last map[domain.PartitionRef]int64
+}
+
+// due reports whether the partition has taken enough records since compaction
+// last left it to be compacted again. A partition compaction has never seen
+// is due, and so is one whose log ends before where it was left, which is a
+// partition made anew under the same name.
+func (m *compactionMarks) due(ref domain.PartitionRef, w domain.Watermarks) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	last, seen := m.last[ref]
+	return !seen || last > w.LogEndOffset || (w.LogEndOffset-last)*minCompactable >= w.LogEndOffset-w.LogStartOffset
+}
+
+// left notes that compaction has left the partition as its log is.
+func (m *compactionMarks) left(ref domain.PartitionRef, w domain.Watermarks) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.last == nil {
+		m.last = map[domain.PartitionRef]int64{}
+	}
+	m.last[ref] = w.LogEndOffset
+}
+
+// forgetStream forgets the partitions of a stream, which is no more or is
+// about to be made anew.
+func (m *compactionMarks) forgetStream(name string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for ref := range m.last {
+		if ref.Stream == name {
+			delete(m.last, ref)
+		}
+	}
 }
 
 // surviving is the records of the batch that compact keeps: those with no

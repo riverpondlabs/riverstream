@@ -106,8 +106,14 @@ never hold a whole partition in memory. Compaction makes two passes: the
 first finds where each key's latest record is, reading only offsets and keys
 (`record.Batch.KeyOffsets` steps over values and headers), and the second
 rewrites a window of batches at a time, packing the window's survivors
-together as a whole-log rewrite would. Size retention reads batch sizes a
-window at a time and keeps the newest that fit. What a pass holds is the
+together as a whole-log rewrite would. A compacted partition is compacted
+again only once it has taken as many records as the last pass left it, which
+is Kafka's `min.cleanable.dirty.ratio` of a half; where the last pass left it
+is the engine's own memory, and a restart loses it at the cost of one pass.
+Size retention walks the batches back from the end, a window at a time
+(`ExtentsBefore`: where each batch reaches and how large it is, and no
+record), and keeps the newest that fit, so that it looks no further back
+than what it keeps. What a pass holds is the
 keys of the partition, which is what the answer needs, and not its values;
 the window is `compactReadBytes`, a variable so a test can shrink it and
 exercise the seams.
@@ -126,7 +132,8 @@ second process from corrupting a database, and the coordinator writes each
 group with a version so that a stale write is refused rather than applied,
 but that is defence against an accident and not support for two writers:
 the engine caches a stream's settings, forgets a stream it deleted behind
-its own back, and keeps a reader's wake-ups in its own memory. A broker that
+its own back, keeps a reader's wake-ups in its own memory, and remembers
+where compaction last left each partition. A broker that
 is to share a storage with another belongs on a backend built for it.
 
 **An empty group is forgotten in its time.** A group with no member and no
