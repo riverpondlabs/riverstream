@@ -123,7 +123,8 @@ func DefaultConfig() Config {
 // defaultNodeID is the broker id a config that names none takes.
 const defaultNodeID = 1
 
-func ptr[T any](v T) *T { return &v }
+//go:fix inline
+func ptr[T any](v T) *T { return new(v) }
 
 // defaultMaxConnections bounds the listeners a config names no limit for at
 // the default, so that one client cannot open connections without end.
@@ -149,7 +150,7 @@ func (c Config) withDefaults() Config {
 		c.Storage.URL = DefaultConfig().Storage.URL
 	}
 	if c.NodeID == nil {
-		c.NodeID = ptr(int32(defaultNodeID))
+		c.NodeID = new(int32(defaultNodeID))
 	}
 	if len(c.Listeners) == 0 {
 		c.Listeners = DefaultConfig().Listeners
