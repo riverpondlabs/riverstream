@@ -143,7 +143,28 @@ const (
 		where stream_id = ? and partition = ? and first_offset < ? and last_offset < ?
 		order by first_offset desc
 		limit ?`
+
+	// batchReaching is the first batch that reaches an offset, by the index
+	// of last offsets: where a cut looks for the batch it may fall inside.
+	batchReaching = `
+		select first_offset, last_offset from batches
+		where stream_id = ? and partition = ? and last_offset >= ?
+		order by last_offset limit 1`
+
+	// sumBatches is the encoded size of the batches that start in a range.
+	sumBatches = `
+		select coalesce(sum(size_bytes), 0)
+		from batches
+		where stream_id = ? and partition = ? and first_offset >= ? and first_offset < ?`
+
+	// deleteBatchesQuery removes the batches that start in a range.
+	deleteBatchesQuery = `delete from batches where stream_id = ? and partition = ? and first_offset >= ? and first_offset < ?`
 )
+
+// truncatePieceDone, when it is set, is called once each piece of a
+// truncation is committed. It is for a test, which looks at the log between
+// two pieces, and may end the call there.
+var truncatePieceDone func()
 
 // Read returns whole batches from a partition.
 func (b *Backend) Read(ctx context.Context, ref domain.PartitionRef, offset int64, limit domain.ReadLimit) (domain.PartitionData, error) {
@@ -435,57 +456,150 @@ func (b *Backend) MaxTimestamp(ctx context.Context, ref domain.PartitionRef) (in
 	return latest.offset, latest.timestamp, latest.found, err
 }
 
+// truncateBatches and truncateBytes bound what one piece of a truncation
+// removes: at most so many batches, and never a batch that would take the
+// piece past so many bytes. A piece holds the writer while it is found and
+// removed, and these keep that short. They are variables so that a test can
+// shrink a piece and exercise the seams between them.
+var (
+	truncateBatches       = 1000
+	truncateBytes   int64 = 4 << 20
+)
+
 // Truncate removes the records below an offset.
+//
+// The whole batches go a piece at a time, each piece a transaction of its
+// own, so that the writer is held for a short time however much there is to
+// go. Between the pieces the log is whole: it starts no higher than its
+// lowest batch, and holds the size of what it holds. A call that ends early,
+// by its context, has removed what its pieces took, and a later call with
+// the same offset goes on from there.
 func (b *Backend) Truncate(ctx context.Context, ref domain.PartitionRef, newLogStart int64) (domain.Watermarks, error) {
-	return write(ctx, b, func(tx *sql.Tx) (domain.Watermarks, error) {
+	p, err := read(ctx, b, func(tx *sql.Tx) (partitionRow, error) {
 		p, err := partition(ctx, tx, ref)
 		if err != nil {
-			return domain.Watermarks{}, err
+			return partitionRow{}, err
 		}
 		if newLogStart < 0 || newLogStart > p.LogEndOffset {
-			return domain.Watermarks{}, errors.New(errors.OffsetOutOfRange, "log start offset %d is outside the log, which ends at %d", newLogStart, p.LogEndOffset)
+			return partitionRow{}, errors.New(errors.OffsetOutOfRange, "log start offset %d is outside the log, which ends at %d", newLogStart, p.LogEndOffset)
 		}
-		removed, err := deleteBatches(ctx, tx, p.streamID, ref.Partition, `last_offset < ?`, newLogStart)
-		if err != nil {
-			return domain.Watermarks{}, err
-		}
-		// The cut may fall inside the first batch after it, which is then
-		// kept from where the log starts, so that no batch holds a record
-		// below it.
+		return p, nil
+	})
+	if err != nil {
+		return domain.Watermarks{}, err
+	}
+	// start is the log start offset once the truncation is done.
+	start := max(p.LogStartOffset, newLogStart)
+
+	// The cut may fall inside a batch, which is then kept from where the
+	// log starts, so that no batch holds a record below it. It is cut
+	// first: from then on every batch that starts below the new log start
+	// ends below it, and goes whole. When none does, this is the whole
+	// truncation, and the log start is settled here.
+	if err := update(ctx, b, func(tx *sql.Tx) error {
 		cut, err := cutBatch(ctx, tx, p.streamID, ref.Partition, newLogStart)
 		if err != nil {
-			return domain.Watermarks{}, err
+			return err
 		}
-		removed += cut
 		// The idempotent producers whose every batch is gone are
 		// forgotten with them.
 		if err := run(ctx, tx, `delete from producers where stream_id = ? and partition = ? and latest_offset < ?`, p.streamID, ref.Partition, newLogStart); err != nil {
+			return err
+		}
+		if p.LogStartOffset < newLogStart {
+			return run(ctx, tx, `
+				update stream_partitions set size_bytes = size_bytes - ?
+				where stream_id = ? and partition = ?`, cut, p.streamID, ref.Partition)
+		}
+		return run(ctx, tx, `
+			update stream_partitions set log_start_offset = max(log_start_offset, ?), size_bytes = size_bytes - ?
+			where stream_id = ? and partition = ?`, start, cut, p.streamID, ref.Partition)
+	}); err != nil {
+		return domain.Watermarks{}, err
+	}
+
+	for from := p.LogStartOffset; from < newLogStart; {
+		to, err := write(ctx, b, func(tx *sql.Tx) (int64, error) {
+			return removePiece(ctx, tx, p.streamID, ref.Partition, from, newLogStart, start)
+		})
+		if err != nil {
 			return domain.Watermarks{}, err
 		}
-		start := max(p.LogStartOffset, newLogStart)
-		if err := run(ctx, tx, `
-			update stream_partitions set log_start_offset = ?, size_bytes = size_bytes - ?
-			where stream_id = ? and partition = ?`, start, removed, p.streamID, ref.Partition); err != nil {
-			return domain.Watermarks{}, err
+		from = to
+		if truncatePieceDone != nil {
+			truncatePieceDone()
 		}
-		return domain.Watermarks{LogStartOffset: start, LogEndOffset: p.LogEndOffset, SizeBytes: p.SizeBytes - removed}, nil
-	})
+	}
+	return b.Watermarks(ctx, ref)
+}
+
+// removePiece removes the next piece of the batches that start below limit,
+// from from on, and returns where the piece ended: the offset of the first
+// batch it leaves, or limit when it leaves none, which ends the truncation.
+// A piece takes at most truncateBatches batches, and never a batch that would
+// take it past truncateBytes; one takes a batch whatever its size. The log
+// start moves to where the piece ends, or to start when it ends the
+// truncation. It is called in a write transaction.
+//
+// The piece is found in the transaction that removes it. A compaction may
+// run between two pieces and pack the records anew, into a batch that starts
+// below the limit and ends above it: such a one is cut to start at the limit
+// first, as the truncation's own cut was, so that what the piece removes
+// ends below the limit whole.
+func removePiece(ctx context.Context, tx *sql.Tx, streamID int64, partition int32, from, limit, start int64) (int64, error) {
+	cut, err := cutBatch(ctx, tx, streamID, partition, limit)
+	if err != nil {
+		return 0, err
+	}
+	extents, err := extentsFrom(ctx, tx, streamID, partition, from, truncateBatches)
+	if err != nil {
+		return 0, err
+	}
+	// A window that is not full holds every batch there is from here on:
+	// the rest goes, up to the limit.
+	to, size := limit, int64(0)
+	for i, x := range extents {
+		if x.First >= limit || i > 0 && size >= truncateBytes {
+			if x.First < limit {
+				to = x.First
+			}
+			break
+		}
+		size += int64(x.Size)
+		if i == truncateBatches-1 {
+			// A full window may leave batches below the limit: the
+			// next piece starts after this batch.
+			to = x.Last + 1
+		}
+	}
+	if err := run(ctx, tx, deleteBatchesQuery, streamID, partition, from, to); err != nil {
+		return 0, err
+	}
+	if to == limit {
+		to = start
+	}
+	return to, run(ctx, tx, `
+		update stream_partitions set log_start_offset = max(log_start_offset, ?), size_bytes = size_bytes - ?
+		where stream_id = ? and partition = ?`, to, size+cut, streamID, partition)
 }
 
 // cutBatch keeps the part of the batch that straddles offset from the offset
 // on, when there is one, and returns how many bytes that took from the log.
+// The batch is the first that reaches the offset, found by the index of last
+// offsets; it straddles the offset when it starts before it.
 func cutBatch(ctx context.Context, tx *sql.Tx, streamID int64, partition int32, offset int64) (int64, error) {
-	var data []byte
-	var first int64
-	err := tx.QueryRowContext(ctx, `
-		select first_offset, data
-		from batches
-		where stream_id = ? and partition = ? and first_offset < ? and last_offset >= ?`,
-		streamID, partition, offset, offset).Scan(&first, &data)
+	var first, last int64
+	err := tx.QueryRowContext(ctx, batchReaching, streamID, partition, offset).Scan(&first, &last)
 	switch {
 	case stderrors.Is(err, sql.ErrNoRows):
 		return 0, nil
 	case err != nil:
+		return 0, wrap(err)
+	case first >= offset:
+		return 0, nil
+	}
+	var data []byte
+	if err = tx.QueryRowContext(ctx, `select data from batches where stream_id = ? and partition = ? and first_offset = ?`, streamID, partition, first).Scan(&data); err != nil {
 		return 0, wrap(err)
 	}
 	batch, err := record.Parse(data)
@@ -538,7 +652,7 @@ func (b *Backend) Replace(ctx context.Context, ref domain.PartitionRef, from, to
 			last = batch.LastOffset()
 		}
 
-		removed, err := deleteBatches(ctx, tx, p.streamID, ref.Partition, `first_offset >= ? and first_offset < ?`, from, to)
+		removed, err := deleteBatches(ctx, tx, p.streamID, ref.Partition, from, to)
 		if err != nil {
 			return err
 		}
@@ -569,17 +683,15 @@ func (b *Backend) Replace(ctx context.Context, ref domain.PartitionRef, from, to
 	})
 }
 
-// deleteBatches deletes the batches of a partition that match where, with
-// the args, and returns their encoded size.
-func deleteBatches(ctx context.Context, tx *sql.Tx, streamID int64, partition int32, where string, args ...any) (int64, error) {
-	from := append([]any{streamID, partition}, args...)
+// deleteBatches deletes the batches that start at an offset from from, up to
+// but not including to, and returns their encoded size. The range is walked
+// along the primary key, which is ordered by first offsets: the sum and the
+// delete each read the range once, and no record, only each batch's head.
+func deleteBatches(ctx context.Context, tx *sql.Tx, streamID int64, partition int32, from, to int64) (int64, error) {
 	var size int64
-	err := tx.QueryRowContext(ctx, `
-		select coalesce(sum(size_bytes), 0)
-		from batches
-		where stream_id = ? and partition = ? and `+where, from...).Scan(&size)
+	err := tx.QueryRowContext(ctx, sumBatches, streamID, partition, from, to).Scan(&size)
 	if err != nil {
 		return 0, wrap(err)
 	}
-	return size, run(ctx, tx, `delete from batches where stream_id = ? and partition = ? and `+where, from...)
+	return size, run(ctx, tx, deleteBatchesQuery, streamID, partition, from, to)
 }

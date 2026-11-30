@@ -75,6 +75,12 @@ type LogStore interface {
 	// current one, in which case nothing changes. newLogStart must not be
 	// negative and may be at most the log end offset, or Truncate fails
 	// with errors.OffsetOutOfRange. The log end offset does not move.
+	//
+	// A backend may do the work in pieces, each a transaction of its own.
+	// Between the pieces, and after a call that fails on the way, the log
+	// is whole: it holds whole batches only, its log start offset is no
+	// higher than its lowest batch, and its size is what it holds. A later
+	// call with the same newLogStart finishes the work.
 	Truncate(ctx context.Context, ref domain.PartitionRef, newLogStart int64) (domain.Watermarks, error)
 
 	// Replace swaps every batch that starts at an offset from from, up to

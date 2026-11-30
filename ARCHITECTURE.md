@@ -69,7 +69,11 @@ engine means, not how: `Append` assigns offsets and enforces an idempotent
 producer's sequence in one transaction, `PutGroup` is a compare-and-swap of
 a group's state, `Truncate` moves a log's start. The business rules live
 once, in the engine and in the pure logic `domain` shares (such as
-`CheckAppend`), and a backend only has to make each operation atomic. Small
+`CheckAppend`), and a backend only has to make each operation atomic. One
+that has much to remove may do it in pieces, each a transaction of its own,
+so long as the log is whole between them: the SQLite backend truncates a log
+a piece at a time, because it has the one writer, which one long piece would
+hold from every append. Small
 interfaces, composed: the coordinator takes a `GroupStore` and an
 `OffsetStore` and never sees a log. A new backend is a new package and a
 line in a registry; `store/storetest` is what it must pass.

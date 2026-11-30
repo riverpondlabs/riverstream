@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -482,9 +483,9 @@ func plan(t *testing.T, s *Backend, query string, args ...any) []string {
 func TestAWalkOfTheBatchesStartsWhereItIsAskedTo(t *testing.T) {
 	s := openFile(t)
 	var (
-		stream    int64 = 1
-		partition int32 = 0
-		from, n   int64 = 0, 1
+		stream      int64 = 1
+		partition   int32 = 0
+		from, to, n int64 = 0, 0, 1
 	)
 	queries := []struct {
 		name  string
@@ -492,8 +493,11 @@ func TestAWalkOfTheBatchesStartsWhereItIsAskedTo(t *testing.T) {
 		args  []any
 	}{
 		{"a read", readBatches, []any{stream, partition, stream, partition, from}},
+		{"the first batch that reaches an offset, where a cut looks", batchReaching, []any{stream, partition, from}},
 		{"extents", batchExtents, []any{stream, partition, stream, partition, from, n}},
-		{"extents back from an offset", batchExtentsBefore, []any{stream, partition, from, from, n}},
+		{"extents back from an offset", batchExtentsBefore, []any{stream, partition, from, to, n}},
+		{"the size of what a removal takes", sumBatches, []any{stream, partition, from, to}},
+		{"a removal", deleteBatchesQuery, []any{stream, partition, from, to}},
 	}
 	for _, q := range queries {
 		t.Run(q.name, func(t *testing.T) {
@@ -513,6 +517,242 @@ func TestAWalkOfTheBatchesStartsWhereItIsAskedTo(t *testing.T) {
 				t.Errorf("the plan seeks nothing:\n%s", strings.Join(lines, "\n"))
 			}
 		})
+	}
+}
+
+// truncation is a log of five batches and a cut inside its third, with what
+// the truncation leaves: the third batch from the cut, and the two after it.
+type truncation struct {
+	ref  domain.PartitionRef
+	want domain.Watermarks
+	// holds is the offset of each batch the log holds afterwards.
+	holds []int64
+	// size is the size of the batch from the cut.
+	size int
+}
+
+// newTruncation makes the log on a backend, and what truncating it at offset
+// 7 leaves: the batches at 0-2 and 3-4 go, the one at 5-8 is kept from 7, and
+// the ones at 9-13 and 14-15 stay.
+func newTruncation(ctx context.Context, t *testing.T, s *Backend) truncation {
+	t.Helper()
+	if _, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1}); err != nil {
+		t.Fatalf("CreateStream: %v", err)
+	}
+	ref := domain.PartitionRef{Stream: "orders", Partition: 0}
+	b1, b2, b3, b4, b5 := batch(3, 1), batch(2, 2), batch(4, 3), batch(5, 4), batch(2, 5)
+	for _, b := range []*record.Batch{b1, b2, b3, b4, b5} {
+		if _, err := s.Append(ctx, ref, []*record.Batch{b}); err != nil {
+			t.Fatalf("Append: %v", err)
+		}
+	}
+	// Append moved a copy of the third batch to offset 5: its first record
+	// at or after 7 is the third.
+	kept, err := b3.Rebased(5).From(7)
+	if err != nil {
+		t.Fatalf("cut the third batch: %v", err)
+	}
+	return truncation{ref: ref, want: domain.Watermarks{LogStartOffset: 7, LogEndOffset: 16, SizeBytes: int64(kept.Size() + b4.Size() + b5.Size())}, holds: []int64{7, 9, 14}, size: kept.Size()}
+}
+
+// check is what the truncation leaves, and fails the test if the log holds
+// anything else.
+func (tr truncation) check(ctx context.Context, t *testing.T, s *Backend) {
+	t.Helper()
+	watermarks, err := s.Watermarks(ctx, tr.ref)
+	if err != nil {
+		t.Fatalf("Watermarks: %v", err)
+	}
+	if watermarks != tr.want {
+		t.Errorf("after the truncation the log is %+v, want %+v", watermarks, tr.want)
+	}
+	data, err := s.Read(ctx, tr.ref, tr.want.LogStartOffset, domain.ReadLimit{MaxBytes: 1 << 20})
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	var at []int64
+	for _, b := range data.Batches {
+		at = append(at, b.BaseOffset())
+	}
+	if !slices.Equal(at, tr.holds) || data.Batches[0].Size() != tr.size {
+		t.Errorf("the log holds batches at %v, the first of %d bytes; want %v, the first of %d bytes", at, data.Batches[0].Size(), tr.holds, tr.size)
+	}
+}
+
+// inPieces shrinks a piece of a truncation for a test, and calls done as each
+// piece is committed. It restores both when the test ends.
+func inPieces(t *testing.T, batches int, bytes int64, done func()) {
+	t.Helper()
+	wasBatches, wasBytes, wasDone := truncateBatches, truncateBytes, truncatePieceDone
+	truncateBatches, truncateBytes, truncatePieceDone = batches, bytes, done
+	t.Cleanup(func() { truncateBatches, truncateBytes, truncatePieceDone = wasBatches, wasBytes, wasDone })
+}
+
+// A truncation in pieces ends where one transaction would, however small the
+// pieces are made.
+func TestTruncateInPieces(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name    string
+		batches int
+		bytes   int64
+	}{
+		{"one piece", truncateBatches, truncateBytes},
+		{"two batches a piece", 2, truncateBytes},
+		{"one batch a piece", 1, truncateBytes},
+		{"bounded by one byte, which is still a batch a piece", truncateBatches, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := openFile(t)
+			tr := newTruncation(ctx, t, s)
+			inPieces(t, c.batches, c.bytes, nil)
+			if _, err := s.Truncate(ctx, tr.ref, 7); err != nil {
+				t.Fatalf("Truncate: %v", err)
+			}
+			tr.check(ctx, t, s)
+		})
+	}
+}
+
+// Between two pieces the log is whole, and a call that ends between two
+// pieces leaves it whole: a later call goes on and finishes the work.
+func TestTruncateLeavesAWholeLogBetweenPieces(t *testing.T) {
+	ctx := context.Background()
+	// Nine batches of one record, at offsets 0 to 8, to be truncated at 5.
+	nineBatches := func(t *testing.T) (*Backend, domain.PartitionRef, int) {
+		s := openFile(t)
+		if _, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1}); err != nil {
+			t.Fatalf("CreateStream: %v", err)
+		}
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
+		one := batch(1, 1)
+		for range 9 {
+			if _, err := s.Append(ctx, ref, []*record.Batch{one}); err != nil {
+				t.Fatalf("Append: %v", err)
+			}
+		}
+		return s, ref, one.Size()
+	}
+
+	// The whole log, as it should be after each piece: starting at its
+	// lowest batch, holding whole batches from there, and no record below.
+	whole := func(t *testing.T, s *Backend, ref domain.PartitionRef, size int) domain.Watermarks {
+		t.Helper()
+		w, err := s.Watermarks(ctx, ref)
+		if err != nil {
+			t.Fatalf("Watermarks: %v", err)
+		}
+		data, err := s.Read(ctx, ref, w.LogStartOffset, domain.ReadLimit{MaxBytes: 1 << 20})
+		if err != nil {
+			t.Fatalf("Read from %d: %v", w.LogStartOffset, err)
+		}
+		for i, b := range data.Batches {
+			if b.BaseOffset() != w.LogStartOffset+int64(i) || b.LastOffset() != b.BaseOffset() {
+				t.Errorf("the log starting at %d holds a batch at %d-%d", w.LogStartOffset, b.BaseOffset(), b.LastOffset())
+			}
+		}
+		if int64(len(data.Batches))*int64(size) != w.SizeBytes {
+			t.Errorf("the log starting at %d holds %d batches and says it holds %d bytes", w.LogStartOffset, len(data.Batches), w.SizeBytes)
+		}
+		return w
+	}
+
+	t.Run("EachPieceLeavesAWholeLog", func(t *testing.T) {
+		s, ref, size := nineBatches(t)
+		var starts []int64
+		// Two batches go in a piece: the log starts at 2, then at 4, then
+		// at 5, where the truncation was asked to start it.
+		inPieces(t, 2, truncateBytes, func() {
+			starts = append(starts, whole(t, s, ref, size).LogStartOffset)
+		})
+		if _, err := s.Truncate(ctx, ref, 5); err != nil {
+			t.Fatalf("Truncate: %v", err)
+		}
+		if !slices.Equal(starts, []int64{2, 4, 5}) {
+			t.Errorf("the log started at %v after each piece, want 2, 4 and 5", starts)
+		}
+		if w := whole(t, s, ref, size); w != (domain.Watermarks{LogStartOffset: 5, LogEndOffset: 9, SizeBytes: int64(4 * size)}) {
+			t.Errorf("the log ended at %+v", w)
+		}
+	})
+
+	t.Run("ACallThatEndsBetweenPieces", func(t *testing.T) {
+		s, ref, size := nineBatches(t)
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		// The call ends as its first piece is committed.
+		inPieces(t, 2, truncateBytes, cancel)
+		if _, err := s.Truncate(ctx, ref, 5); !stderrors.Is(err, context.Canceled) {
+			t.Fatalf("a truncation ended by its context: err = %v, want Canceled", err)
+		}
+		if w := whole(t, s, ref, size); w != (domain.Watermarks{LogStartOffset: 2, LogEndOffset: 9, SizeBytes: int64(7 * size)}) {
+			t.Errorf("ended between two pieces the log is %+v, want a whole log from 2", w)
+		}
+		// A later call goes on from there.
+		truncatePieceDone = nil
+		if _, err := s.Truncate(context.Background(), ref, 5); err != nil {
+			t.Fatalf("Truncate again: %v", err)
+		}
+		if w := whole(t, s, ref, size); w != (domain.Watermarks{LogStartOffset: 5, LogEndOffset: 9, SizeBytes: int64(4 * size)}) {
+			t.Errorf("the second call left the log at %+v", w)
+		}
+	})
+}
+
+// A compaction may run between two pieces of a truncation, and pack what is
+// left into a batch that starts below the new log start and ends above it.
+// The piece cuts that batch at the new log start, as the truncation cut its
+// own, and takes what lies below whole: the records from the new log start on
+// stay.
+func TestTruncateCutsABatchCompactedAcrossTheCut(t *testing.T) {
+	ctx := context.Background()
+	s := openFile(t)
+	if _, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1}); err != nil {
+		t.Fatalf("CreateStream: %v", err)
+	}
+	ref := domain.PartitionRef{Stream: "orders", Partition: 0}
+	one := batch(1, 1)
+	for range 10 {
+		if _, err := s.Append(ctx, ref, []*record.Batch{one}); err != nil {
+			t.Fatalf("Append: %v", err)
+		}
+	}
+	// What a compaction leaves of the records from 2 on: one batch.
+	b := record.NewBuilder()
+	for i := range 8 {
+		b.Add(int32(i), 0, nil, []byte{1}, nil)
+	}
+	packed := mustBuild(b).Rebased(2)
+	kept, err := packed.From(6)
+	if err != nil {
+		t.Fatalf("cut the packed batch: %v", err)
+	}
+
+	// Two batches a piece; as the first is committed, the rest is
+	// compacted across the cut.
+	compacted := false
+	inPieces(t, 2, truncateBytes, func() {
+		if compacted {
+			return
+		}
+		compacted = true
+		if err := s.Replace(ctx, ref, 2, 10, []*record.Batch{packed}); err != nil {
+			t.Errorf("compact between two pieces: %v", err)
+		}
+	})
+	w, err := s.Truncate(ctx, ref, 6)
+	if err != nil {
+		t.Fatalf("Truncate: %v", err)
+	}
+	if w != (domain.Watermarks{LogStartOffset: 6, LogEndOffset: 10, SizeBytes: int64(kept.Size())}) {
+		t.Errorf("after the truncation the log is %+v, want one from 6 to 10 of %d bytes", w, kept.Size())
+	}
+	data, err := s.Read(ctx, ref, 6, domain.ReadLimit{MaxBytes: 1 << 20})
+	if err != nil || len(data.Batches) != 1 || data.Batches[0].BaseOffset() != 6 || data.Batches[0].Size() != kept.Size() {
+		t.Fatalf("the log from 6 holds %d batches, err %v; want the cut batch", len(data.Batches), err)
+	}
+	if _, err := s.Read(ctx, ref, 5, domain.ReadLimit{MaxBytes: 1 << 20}); !stderrors.Is(err, errors.OffsetOutOfRange) {
+		t.Errorf("a read from below the log start: err = %v, want OffsetOutOfRange", err)
 	}
 }
 
