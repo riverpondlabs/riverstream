@@ -4,12 +4,16 @@ import (
 	"context"
 	stderrors "errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
+	"github.com/riverpondlabs/riverstream/store"
+	"github.com/riverpondlabs/riverstream/store/mem"
 )
 
 // fetch reads without waiting and returns every partition that was asked
@@ -110,8 +114,8 @@ func TestFetchBudget(t *testing.T) {
 	// Every batch of one short key and value is the same size.
 	batchSize := int32(one("a", "1").Size())
 
-	t.Run("OfTheRequest", func(t *testing.T) {
-		e, _ := newEngine(t, Config{})
+	// ofTheRequest runs the bounds of a request's budget on the engine.
+	ofTheRequest := func(t *testing.T, e *Engine) {
 		create(ctx, t, e, "orders", 2, nil)
 		produce(ctx, t, e, "orders", 0, one("a", "1"), one("b", "2"), one("c", "3"))
 		appendOne(ctx, t, e, "orders", 1, "d", "4")
@@ -142,6 +146,20 @@ func TestFetchBudget(t *testing.T) {
 				}
 			})
 		}
+	}
+
+	t.Run("OfTheRequest", func(t *testing.T) {
+		e, _ := newEngine(t, Config{})
+		ofTheRequest(t, e)
+	})
+
+	// What a fetch reads is worked out a window of batches at a time. A
+	// window of one splits the work at every batch, and gives the same.
+	t.Run("OfTheRequestAcrossWindows", func(t *testing.T) {
+		e, _ := newEngine(t, Config{})
+		defer func(was int) { extentWindow = was }(extentWindow)
+		extentWindow = 1
+		ofTheRequest(t, e)
 	})
 
 	t.Run("OfAPartition", func(t *testing.T) {
@@ -187,6 +205,117 @@ func TestFetchBudget(t *testing.T) {
 		checkBatches(t, "the first partition, whose first batch comes back whole", got[0], []int64{0})
 		checkBatches(t, "the second, which is over the engine's limit", got[1], nil)
 	})
+}
+
+// countingStore is a store that counts what the engine reads of it.
+type countingStore struct {
+	store.Store
+	reads         atomic.Int64
+	bytes         atomic.Int64
+	extents, look atomic.Int64
+}
+
+func (s *countingStore) Read(ctx context.Context, ref domain.PartitionRef, offset int64, limit domain.ReadLimit) (domain.PartitionData, error) {
+	s.reads.Add(1)
+	data, err := s.Store.Read(ctx, ref, offset, limit)
+	for _, b := range data.Batches {
+		s.bytes.Add(int64(b.Size()))
+	}
+	return data, err
+}
+
+func (s *countingStore) Extents(ctx context.Context, ref domain.PartitionRef, offset int64, limit int) ([]domain.BatchExtent, error) {
+	s.extents.Add(1)
+	return s.Store.Extents(ctx, ref, offset, limit)
+}
+
+func (s *countingStore) WatermarksMany(ctx context.Context, refs []domain.PartitionRef) ([]domain.PartitionWatermark, error) {
+	s.look.Add(1)
+	return s.Store.WatermarksMany(ctx, refs)
+}
+
+// A fetch reads from the store what it gives back. Every partition used to be
+// read for all the client asked of it, and what did not fit in the fetch's
+// bound was let go afterwards, having been read and held.
+func TestFetchReadsWhatItGivesBack(t *testing.T) {
+	ctx := context.Background()
+	s := &countingStore{Store: mem.New()}
+	e, err := New(Config{}, s)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	create(ctx, t, e, "orders", 12, nil)
+	// Four batches behind on every partition.
+	for p := int32(0); p < 12; p++ {
+		produce(ctx, t, e, "orders", p, one("a", "1"), one("b", "2"), one("c", "3"), one("d", "4"))
+	}
+	batch := one("a", "1").Size()
+
+	// Room for six batches: the first partition takes its four, the second
+	// takes two, and the other ten are not read for what they hold.
+	req := readOrders(make([]int64, 12)...)
+	req.MaxBytes = int32(6 * batch)
+	got := fetch(ctx, t, e, req)
+	checkBatches(t, "partition 0", got[0], []int64{0, 1, 2, 3})
+	checkBatches(t, "partition 1", got[1], []int64{0, 1})
+	for _, p := range got[2:] {
+		checkBatches(t, "a partition the fetch had no room for", p, nil)
+		if p.LogEndOffset != 4 {
+			t.Errorf("a partition left out reports log end %d, want 4", p.LogEndOffset)
+		}
+	}
+	if read := s.bytes.Load(); read != int64(6*batch) {
+		t.Errorf("the fetch read %d bytes of the store to give back %d", read, 6*batch)
+	}
+	if s.reads.Load() != 2 {
+		t.Errorf("the fetch read %d partitions to give back two", s.reads.Load())
+	}
+}
+
+// A partition whose offset is at the end of its log is not read: where its
+// log is, is its whole answer, and where every partition's log is costs one
+// look. A round on partitions with nothing to read used to read each of them.
+func TestFetchDoesNotReadAPartitionWithNothingToRead(t *testing.T) {
+	ctx := context.Background()
+	s := &countingStore{Store: mem.New()}
+	e, err := New(Config{}, s)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	create(ctx, t, e, "orders", 50, nil)
+	req := readOrders(make([]int64, 50)...)
+
+	got := fetch(ctx, t, e, req)
+	for _, p := range got {
+		if p.Err != nil || p.LogStartOffset != 0 || p.LogEndOffset != 0 || len(p.Batches) != 0 {
+			t.Errorf("an empty partition came back as %+v", p)
+		}
+	}
+	if s.reads.Load() != 0 || s.extents.Load() != 0 {
+		t.Errorf("a fetch with nothing to read read %d partitions and the extents of %d", s.reads.Load(), s.extents.Load())
+	}
+	if s.look.Load() != 1 {
+		t.Errorf("a fetch looked %d times for where its partitions' logs are, want once", s.look.Load())
+	}
+
+	// With a record on one partition, that one alone is read for it, and
+	// the others still say where they are.
+	appendOne(ctx, t, e, "orders", 7, "d", "4")
+	s.reads.Store(0)
+	s.extents.Store(0)
+	got = fetch(ctx, t, e, req)
+	checkBatches(t, "the partition with a record", got[7], []int64{0})
+	if s.reads.Load() != 1 || s.extents.Load() != 1 {
+		t.Errorf("a fetch for one record read %d partitions and the extents of %d, want one each", s.reads.Load(), s.extents.Load())
+	}
+	for i, p := range got {
+		if i == 7 {
+			continue
+		}
+		if p.Err != nil || p.LogEndOffset != 0 || len(p.Batches) != 0 {
+			t.Errorf("an empty partition came back as %+v", p)
+		}
+	}
 }
 
 func TestFetchReportsAPartitionItCannotRead(t *testing.T) {

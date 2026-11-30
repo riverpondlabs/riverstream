@@ -94,7 +94,12 @@ produce with one bad partition stores the others. Errors carry a code of
 
 **Fetch budget by batch.** The first batch comes back however large, so a
 reader always makes progress; every batch after it, of the same partition or
-another, only while it fits in what is left of the request's bound.
+another, only while it fits in what is left of the request's bound. A round
+looks first at where every partition's log is, in one query, and a partition
+whose offset is at its log's end is not read: its watermarks are its whole
+answer. What the others are read for is worked out from where each batch
+reaches and how large it is (`Extents`, which reads no record), so that a
+partition is read for the batches the round gives back and no more.
 
 **Maintenance reads a log a window at a time.** Retention and compaction
 never hold a whole partition in memory. Compaction makes two passes: the
