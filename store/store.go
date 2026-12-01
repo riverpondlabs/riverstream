@@ -66,6 +66,19 @@ type (
 		// Location returns where the data is kept, as it is now.
 		Location() Location
 	}
+
+	// VacuumStore is a backend that can give the space deleted records left
+	// back to the file it is in. A backend that keeps no file, or whose file
+	// never grows past what it holds, does not implement it.
+	VacuumStore interface {
+		// ReclaimableBytes is how much of the backend's file is space that
+		// deleted records left, which a vacuum would give back.
+		ReclaimableBytes(ctx context.Context) (int64, error)
+		// Vacuum rewrites what the backend holds so that its file gives up
+		// the space deleted records left, and returns how many bytes that
+		// gave back. A caller may hold it up as long as a rewrite takes.
+		Vacuum(ctx context.Context) (int64, error)
+	}
 )
 
 // Location is where a backend keeps its data.
@@ -92,4 +105,10 @@ func AsPrincipalStore(s Store) (PrincipalStore, bool) {
 func AsLocationStore(s Store) (LocationStore, bool) {
 	l, ok := s.(LocationStore)
 	return l, ok
+}
+
+// AsVacuumStore returns the backend's VacuumStore, and whether it has one.
+func AsVacuumStore(s Store) (VacuumStore, bool) {
+	v, ok := s.(VacuumStore)
+	return v, ok
 }

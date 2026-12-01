@@ -48,6 +48,7 @@ func Run(t *testing.T, factory Factory) {
 	t.Run("Offsets", func(t *testing.T) { testOffsets(t, open) })
 	t.Run("Principals", func(t *testing.T) { testPrincipals(t, open) })
 	t.Run("Meta", func(t *testing.T) { testMeta(t, open) })
+	t.Run("Vacuum", func(t *testing.T) { testVacuum(t, open) })
 	t.Run("Close", func(t *testing.T) { testClose(t, open) })
 	t.Run("Concurrency", func(t *testing.T) { testConcurrency(t, open) })
 }

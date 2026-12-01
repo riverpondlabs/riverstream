@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	stderrors "errors"
 	"testing"
 
 	"github.com/riverpondlabs/riverstream/domain"
@@ -74,6 +75,15 @@ func testClose(t *testing.T, open func(*testing.T) store.Store) {
 	}
 	for _, c := range calls {
 		t.Run(c.name, func(t *testing.T) { wantCode(t, c.call(), errors.Unavailable) })
+	}
+	// What only a backend that can vacuum answers fails closed as well.
+	if v, ok := store.AsVacuumStore(s); ok {
+		if _, err := v.ReclaimableBytes(ctx); !stderrors.Is(err, errors.Unavailable) {
+			t.Errorf("ReclaimableBytes after Close = %v, want an Unavailable error", err)
+		}
+		if _, err := v.Vacuum(ctx); !stderrors.Is(err, errors.Unavailable) {
+			t.Errorf("Vacuum after Close = %v, want an Unavailable error", err)
+		}
 	}
 	if err := s.Close(); err != nil {
 		t.Errorf("closing twice returned %v", err)
