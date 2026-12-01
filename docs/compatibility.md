@@ -113,6 +113,7 @@ know.
 | franz-go (kgo) 1.22, the client `kaf` and Redpanda Console are built on | Against the built binary: the version 5 to 4 ApiVersions downgrade, idempotent produce with snappy, direct consuming with long polling, list offsets, a consumer group through join, sync, heartbeat, commit and leave, with the session timeout removing a member that vanished |
 | Redpanda Console 3.15 (Docker image) | Cluster overview with storage sizes; topic list with sizes, partitions with watermarks, configuration; consumer group list and detail with lag; message browsing (newest, paged, record details with headers); producing a record; the live tail stream; delete records, create topic, delete group |
 | `kaf`, a franz-go (kgo) command line client | Against the built binary by hand: listing topics and consuming a topic with keys |
+| kafka-go (segmentio) 0.4.51 | Against the built binary: produce through a leader `Conn` and through a `Writer`, consume by `Reader` past a partition's end into idle long polls. The `Writer` holds a message up to its `BatchTimeout` (one second by default) however fast the broker acks, and the `Reader` counts the bytes a fetch hands it, which is why an empty read must be an empty payload |
 
 Console tells security features are disabled, since there are no ACLs. Its
 live tail needs the new messages page

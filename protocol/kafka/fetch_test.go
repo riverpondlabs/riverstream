@@ -93,6 +93,30 @@ func TestFetchBounds(t *testing.T) {
 	}
 }
 
+// What a partition with nothing to give carries is an empty payload, not a
+// null one: Kafka writes the size 0, and a client that counts the bytes it
+// is handed (kafka-go's reader, sarama's consumer) takes -1 for a broken
+// answer. Every version carries it, on whichever side of the batches, and
+// so does a partition that answers with an error.
+func TestFetchEmptyCarriesEmptyRecords(t *testing.T) {
+	b := startBroker(t, nil, nil)
+	c := dial(t, b)
+	ctx := context.Background()
+	createTopic(ctx, t, c, "orders", 1)
+	produce(ctx, t, c, 12, "orders", 0, oneRecord("k", "v"))
+
+	for _, version := range []int16{0, 3, 4, 12} {
+		atEnd := fetch(ctx, t, c, version, "orders", 0, 1, fetchOptions{maxWait: 10 * time.Millisecond})
+		if atEnd.ErrorCode != 0 || atEnd.RecordBatches == nil {
+			t.Errorf("fetch version %d at the end of the log: error %d, records %v", version, atEnd.ErrorCode, atEnd.RecordBatches)
+		}
+	}
+	missing := fetch(ctx, t, c, 4, "orders", 3, 0, fetchOptions{maxWait: 10 * time.Millisecond})
+	if missing.ErrorCode == 0 || missing.RecordBatches == nil {
+		t.Errorf("a missing partition: error %d, records %v", missing.ErrorCode, missing.RecordBatches)
+	}
+}
+
 // What a consumer of the old formats reads carries the timestamps the
 // producer stamped: the messages of the second format each carry theirs,
 // and the first format carries none.

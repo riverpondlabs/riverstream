@@ -59,6 +59,13 @@ func (s *Server) fetch(r *request, q *kmsg.FetchRequest) (*kmsg.FetchResponse, e
 					entry.RecordBatches = append(entry.RecordBatches, b.Bytes()...)
 				}
 			}
+			// A partition that gives back nothing carries an empty
+			// payload, not a null one: Kafka writes the size 0, and a
+			// client that counts the bytes it is handed (kafka-go's
+			// reader, sarama's consumer) takes -1 for a broken answer.
+			if entry.RecordBatches == nil {
+				entry.RecordBatches = []byte{}
+			}
 			out.Partitions = append(out.Partitions, *entry)
 		}
 		resp.Topics = append(resp.Topics, out)
@@ -88,10 +95,11 @@ func refusedFetch(q *kmsg.FetchRequest, code errorCode, why string) *kmsg.FetchR
 				Partition: p.Partition,
 				ErrorCode: int16(code),
 				// The watermarks of a partition that is not read are
-				// none.
+				// none, and its payload is the empty one a read gives.
 				HighWatermark:    -1,
 				LastStableOffset: -1,
 				LogStartOffset:   -1,
+				RecordBatches:    []byte{},
 			})
 		}
 		resp.Topics = append(resp.Topics, out)
