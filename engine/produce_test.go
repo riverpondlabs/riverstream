@@ -100,7 +100,7 @@ func TestProduceReportsABatchItCannotTake(t *testing.T) {
 		{"a reserved attribute", "plain", withAttributes(one("k", "v"), 0x40), errors.InvalidRecord},
 		{"a producer without a sequence", "plain", mustBuild(record.NewBuilder().SetProducer(1, 0, -1).Add(0, 0, nil, []byte("v"), nil), 0, 1000), errors.InvalidRecord},
 		{"a producer without an epoch", "plain", mustBuild(record.NewBuilder().SetProducer(1, -1, 0).Add(0, 0, nil, []byte("v"), nil), 0, 1000), errors.InvalidRecord},
-		{"a negative timestamp", "plain", stamped(-1, "k", "v"), errors.InvalidTimestamp},
+		{"a negative timestamp", "plain", stamped(-2, "k", "v"), errors.InvalidTimestamp},
 		{"a timestamp too far ahead", "plain", stamped(now.Add(2*time.Hour).UnixMilli(), "k", "v"), errors.InvalidTimestamp},
 		{"no key on a compacted stream", "orders", mustBuild(record.NewBuilder().Add(0, 0, nil, []byte("v"), nil), 0, 1000), errors.InvalidRecord},
 		{"timestamps out of order on a compacted stream", "orders", mustBuild(record.NewBuilder().Add(0, 0, []byte("k"), []byte("v"), nil).Add(1, -5, []byte("j"), []byte("w"), nil), 0, 1000), errors.InvalidRecord},
@@ -124,10 +124,13 @@ func TestProduceReportsABatchItCannotTake(t *testing.T) {
 	}
 
 	// What is fine: timestamps out of order on a stream that is not
-	// compacted, and a timestamp as far ahead as the skew allows.
+	// compacted, a timestamp as far ahead as the skew allows, and a record
+	// with no timestamp at all, which the messages of the format before
+	// batches have.
 	produce(ctx, t, e, "plain", 0,
 		mustBuild(record.NewBuilder().Add(0, 0, []byte("k"), []byte("v"), nil).Add(1, -5, []byte("j"), []byte("w"), nil), 0, 1000),
 		stamped(now.Add(time.Hour-3*time.Minute).UnixMilli(), "k", "v"),
+		mustBuild(record.NewBuilder().Add(0, 0, []byte("k"), []byte("none"), nil), 0, record.NoTimestamp),
 	)
 }
 

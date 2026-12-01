@@ -169,7 +169,9 @@ func (e *Engine) checkBatch(batch *record.Batch, s streamSettings, now time.Time
 		case logStamps:
 			// The log's time replaces the producer's, so the
 			// producer's is not judged.
-		case r.Timestamp < 0:
+		case r.Timestamp < 0 && r.Timestamp != record.NoTimestamp:
+			// A record may carry no timestamp at all, which the messages
+			// of the format before batches all have.
 			return nil, errors.New(errors.InvalidTimestamp, "record %d has the timestamp %d", i, r.Timestamp)
 		case r.Timestamp > now.Add(e.cfg.MaxTimestampSkew).UnixMilli():
 			return nil, errors.New(errors.InvalidTimestamp, "record %d has the timestamp %d, more than %s ahead", i, r.Timestamp, e.cfg.MaxTimestampSkew)
