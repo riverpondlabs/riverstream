@@ -24,7 +24,8 @@ kcat -b 127.0.0.1:9092 -C -t orders -o earliest
 - **One binary, one file.** No JVM, no cluster, no ZooKeeper. `sqlite:PATH`
   is the whole deployment; `memory://` is a broker that keeps nothing.
 - **Wire-compatible, not a mock.** The Kafka protocol is answered at the
-  versions a Kafka 3.9 broker answers, with real consumer-group rebalancing,
+  versions a Kafka 3.9 broker answers, and older ones besides — down to the
+  message sets of Kafka 0.8 to 0.10.2 — with real consumer-group rebalancing,
   idempotent producers and SASL over TLS. See
   [docs/compatibility.md](docs/compatibility.md).
 - **A library first.** The broker embeds in a test binary and starts on an
@@ -73,6 +74,11 @@ listeners:
     admin_principals: [alice]    # who may manage SCRAM users over the wire
   - name: local                 # plain, and open to anyone on the host
     addr: 127.0.0.1:9093
+kafka:
+  # Every client from 0.8 onward is answered. Raise the floors to refuse the
+  # versions before record batches, as Kafka 3.9 does (3 and 4):
+  # min_produce_version: 3
+  # min_fetch_version: 4
 admin:
   addr: 127.0.0.1:9100
   token: change-me             # optional; required on every request when set

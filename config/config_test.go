@@ -79,6 +79,9 @@ listeners:
       mechanisms: [SCRAM-SHA-512]
   - name: local
     addr: 127.0.0.1:9093
+kafka:
+  min_produce_version: 3
+  min_fetch_version: 4
 admin:
   addr: 127.0.0.1:9100
 log:
@@ -111,6 +114,9 @@ log:
 	}
 	if cfg.Admin.Addr != "127.0.0.1:9100" {
 		t.Errorf("the endpoint is at %q", cfg.Admin.Addr)
+	}
+	if cfg.Kafka.MinProduceVersion != 3 || cfg.Kafka.MinFetchVersion != 4 {
+		t.Errorf("the Kafka protocol is %+v", cfg.Kafka)
 	}
 	if level, err := l.Level(); err != nil || level != slog.LevelWarn {
 		t.Errorf("Level() = %v, %v; want warn", level, err)
@@ -239,6 +245,7 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 			Auth:            &Auth{Mechanisms: []string{"PLAIN"}},
 			AdminPrincipals: []string{"alice"},
 		}},
+		Kafka: Kafka{MinProduceVersion: 3, MinFetchVersion: 4},
 		Admin: Admin{Addr: "127.0.0.1:19998", Token: "every-field-token"},
 		Log:   Log{Level: "debug"},
 	}}
@@ -260,6 +267,8 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 		{"Engine.MaxMessageBytes", cfg.Engine.MaxMessageBytes, 12345},
 		{"Engine.Coordinator.EmptyGroupTTL", cfg.Engine.Coordinator.EmptyGroupTTL, 30 * time.Minute},
 		{"Engine.Coordinator.MaxRebalanceTimeout", cfg.Engine.Coordinator.MaxRebalanceTimeout, 2 * time.Minute},
+		{"Kafka.MinProduceVersion", cfg.Kafka.MinProduceVersion, int16(3)},
+		{"Kafka.MinFetchVersion", cfg.Kafka.MinFetchVersion, int16(4)},
 		{"Admin.Addr", cfg.Admin.Addr, "127.0.0.1:19998"},
 		{"Admin.Token", cfg.Admin.Token, "every-field-token"},
 	}
@@ -312,8 +321,11 @@ func TestEveryConfigFieldComesFromTheFile(t *testing.T) {
 		// The coordinator's settings, as far as the file reaches them.
 		"Engine.Coordinator.EmptyGroupTTL":       true,
 		"Engine.Coordinator.MaxRebalanceTimeout": true,
-		"Admin.Addr":                             true,
-		"Admin.Token":                            true,
+		// The protocol versions a client may ask in.
+		"Kafka.MinProduceVersion": true,
+		"Kafka.MinFetchVersion":   true,
+		"Admin.Addr":              true,
+		"Admin.Token":             true,
 	}
 	// The fields a file does not set, and why. A whole group is named by
 	// its prefix, which covers every leaf under it.
@@ -329,7 +341,7 @@ func TestEveryConfigFieldComesFromTheFile(t *testing.T) {
 		"Engine.Coordinator.MaxSessionTimeout":     "the coordinator's own bound; a file does not reach it yet",
 		"Engine.Coordinator.MaxOffsetMetadata":     "the coordinator's own bound; a file does not reach it yet",
 		"Engine.Coordinator.Logger":                "made from the file's log level",
-		"Kafka":                                    "the protocol's settings; a file does not reach them yet",
+		"Kafka":                                    "the protocol's own settings; a file names only its version ranges",
 		"Storage.Open":                             "a Go opener, which a file cannot name",
 		"Storage.Registry":                         "a Go registry, which a file cannot name",
 		"Protocols":                                "a Go map of protocol factories, which a file cannot name",

@@ -1,8 +1,14 @@
 # Kafka compatibility
 
 Riverstream answers the Kafka protocol at the versions a Kafka 3.9 broker
-does, with a few cut on purpose. A client negotiates with `ApiVersions`, as
-with any broker, and takes the newest version it and the broker both speak.
+does, and older ones besides: Produce and Fetch are answered from version
+0, so a client of the protocol versions before record batches (Kafka 0.8 to
+0.10.2, whose messages are message sets) is answered too. A deployment
+whose clients are all newer may raise the floors with
+`kafka.min_produce_version` and `kafka.min_fetch_version`, to what Kafka
+3.9 answers at the least (3 and 4). A client negotiates with
+`ApiVersions`, as with any broker, and takes the newest version it and the
+broker both speak.
 
 ## APIs and versions
 
@@ -14,8 +20,8 @@ with any broker, and takes the newest version it and the broker both speak.
 | DescribeCluster | 0–2 | One node, which is the controller |
 | DescribeTopicPartitions | 0 | Paged, with the cursor |
 | DescribeLogDirs | 0–4 | One directory, the storage's: the directory of the SQLite file, or `:memory:`; sizes are the bytes of the batches in each log, and the room is the volume's |
-| Produce | 3–12 | Batches as they came; `acks=0` gets no answer; duplicates get their first offsets |
-| Fetch | 4–12 | Long polling; no fetch sessions (every fetch is full; session id 0) |
+| Produce | 0–12 | Batches as they came; the versions before 3 carry message sets, which are turned into batches, with the codec kept; `acks=0` gets no answer; duplicates get their first offsets |
+| Fetch | 0–12 | Long polling; no fetch sessions (every fetch is full; session id 0); the versions before 4 are answered with message sets written back from the batches, uncompressed |
 | ListOffsets | 0–6 | By position and by timestamp |
 | DeleteRecords | 0–2 | A log cut inside a batch keeps the rest of it |
 | InitProducerId | 0–5 | Idempotent producers; transactional ids refused |
@@ -49,6 +55,18 @@ know.
 - **Topic names, not topic ids, in produce and fetch.** Produce v13 and
   Fetch v13 name topics by id; the broker answers up to v12, so clients send
   names.
+- **Message sets before batches.** The versions before Produce 3 and Fetch 4
+  carry the message set format the log kept before record batches (Kafka
+  before 0.11). A producer of them has each message turned into a
+  one-record batch, keeping its compression; a consumer of them has the
+  batches written back as messages, uncompressed, without the headers the
+  format has no place for. Headers are kept for the clients of the batch
+  format; the two floors are raised with `kafka.min_produce_version` and
+  `kafka.min_fetch_version` where they are not wanted.
+- A Produce or Fetch below the configured floors is answered partition by
+  partition with `UNSUPPORTED_VERSION` in the version it asked in, and the
+  connection stays; a producer with `acks=0`, which reads no answer, is
+  closed, as there is nothing to tell it with.
 - **No general authorization, no quotas.** There are no ACLs (the APIs say
   `SECURITY_DISABLED`), and any client a listener lets in may produce and
   consume. On a listener that authenticates, the SCRAM credential APIs
@@ -90,6 +108,7 @@ know.
 | Client | What was run |
 |--------|--------------|
 | IBM sarama 1.62, protocol 2.8 and 4.3 | Sync produce, consume by partition, offsets by position and time, `DeleteRecords`, `IncrementalAlterConfig`, `DescribeConfigs`, `ListPartitionReassignments`, idempotent producer, consumer group with range and sticky assignors through a second member joining and a member leaving, committed positions, group delete; SASL PLAIN and SCRAM over plain connections and TLS |
+| IBM sarama 1.62, protocol 0.10.2 | Sync produce (message sets, Produce v2) and consume by partition (Fetch v2, written back as message sets); the protocol the clients of Kafka 0.10.2 speak, such as a sarama configured with `V0_10_2_1` |
 | The in-repo `internal/kafkaclient`, on kmsg | Every API at its edge versions, the frame header forms, error codes, SASL v0 bare tokens, shutdown draining |
 | franz-go (kgo) 1.22, the client `kaf` and Redpanda Console are built on | Against the built binary: the version 5 to 4 ApiVersions downgrade, idempotent produce with snappy, direct consuming with long polling, list offsets, a consumer group through join, sync, heartbeat, commit and leave, with the session timeout removing a member that vanished |
 | Redpanda Console 3.15 (Docker image) | Cluster overview with storage sizes; topic list with sizes, partitions with watermarks, configuration; consumer group list and detail with lag; message browsing (newest, paged, record details with headers); producing a record; the live tail stream; delete records, create topic, delete group |

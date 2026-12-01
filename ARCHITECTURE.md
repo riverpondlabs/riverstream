@@ -82,7 +82,11 @@ line in a registry; `store/storetest` is what it must pass.
 (v2) as its one format: produced batches are stored as they came and read
 back as they are, so produce does no re-encoding and fetch none. Retention
 works on batch metadata, compaction rebuilds the batches it touches, and a
-log cut inside a batch keeps the rest as a batch of its own. The format is
+log cut inside a batch keeps the rest as a batch of its own. The one other
+format, the message set of the protocol versions before batches, is
+translated at the edges: a producer of those versions has its messages
+turned into batches, and a consumer of them has the batches written back as
+messages (`record/messageset.go`). The format is
 checked byte for byte against kmsg, which is generated from Kafka's own
 description of it.
 
@@ -194,7 +198,8 @@ the panics there are, are programming errors (a route registered twice). Logging
   the layers to this document; CI additionally fuzzes the record codec and
   runs `govulncheck`.
 - IBM sarama is the compatibility reference, run at its default protocol
-  version (2.8) and its newest (4.3): produce, consume, idempotent
+  version (2.8), its newest (4.3), and its oldest (0.10.2, whose producers
+  send message sets): produce, consume, idempotent
   producers, admin operations, consumer groups through a rebalance, and
   SASL over TLS with an independent SCRAM client. The full franz-go module
   is not a dependency; only the standalone `pkg/kmsg` codec is. kgo (which

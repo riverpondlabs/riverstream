@@ -22,8 +22,9 @@ kcat -b 127.0.0.1:9092 -C -t orders -o earliest
 
 - **一个二进制、一个文件。** 不需要 JVM、集群或 ZooKeeper。`sqlite:PATH` 就是完整
   部署；`memory://` 则是一个不保留任何数据的代理。
-- **线协议兼容，而不是模拟。** 以 Kafka 3.9 broker 的版本应答 Kafka 协议，支持真
-  实的消费者组再均衡、幂等生产者，以及基于 TLS 的 SASL。详见
+- **线协议兼容，而不是模拟。** 以 Kafka 3.9 broker 的版本应答 Kafka 协议，并且
+  向下兼容到 Kafka 0.8 至 0.10.2 的 message set 老格式，支持真实的消费者组再均
+  衡、幂等生产者，以及基于 TLS 的 SASL。详见
   [docs/compatibility.md](docs/compatibility.md)。
 - **首先是一个库。** 可以嵌入测试二进制，几行代码就能在内存后端上启动一个代理。
 - **小到可以通读。** 领域层、存储层、引擎层、协议层各自位于端口之后，依赖向内指
@@ -161,8 +162,11 @@ addr := b.KafkaAddr() // 把它交给 Kafka 客户端
 ## 协议支持
 
 以 Kafka 3.9 broker 的方式应答 Kafka 协议，覆盖日常用法：produce 与 fetch、带再
-均衡的消费者组、offset、topic 及其配置、metadata，以及 SASL。刻意不支持的部分包
-括事务、下一代消费者组（KIP-848）、ACL、配额和 fetch session；
+均衡的消费者组、offset、topic 及其配置、metadata，以及 SASL。Produce 与 Fetch 从
+版本 0 起应答，即 Kafka 0.8 至 0.10.2 客户端的 message set 老格式也会被接受和返
+回；配置文件里的 `kafka.min_produce_version` 和 `kafka.min_fetch_version` 可以收
+紧这一范围（例如像 Kafka 3.9 那样从 3 和 4 起应答）。刻意不支持的部分包括事务、
+下一代消费者组（KIP-848）、ACL、配额和 fetch session；
 [docs/compatibility.md](docs/compatibility.md) 列出了版本、差异以及已测试的客户端。
 
 ## 开发

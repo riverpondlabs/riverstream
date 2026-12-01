@@ -38,10 +38,31 @@ type File struct {
 	// listener on 127.0.0.1:9092, at -addr or RIVERSTREAM_ADDR where
 	// either says.
 	Listeners []Listener `yaml:"listeners"`
+	// Kafka configures the Kafka protocol on every listener that speaks it.
+	// Every field left out is the oldest there is.
+	Kafka Kafka `yaml:"kafka"`
 	// Admin is the operations endpoint.
 	Admin Admin `yaml:"admin"`
 	// Log says what is logged.
 	Log Log `yaml:"log"`
+}
+
+// Kafka configures the Kafka protocol on every listener that speaks it.
+type Kafka struct {
+	// MinProduceVersion is the oldest Produce version the broker answers.
+	// The versions before 3 carry the message sets the log kept before
+	// record batches, which a producer of them has turned into batches.
+	// Zero, the oldest, is what a broker answers every client with; a
+	// deployment whose clients are all newer than that may raise it, to
+	// what Kafka 3.9 answers at the least (3).
+	MinProduceVersion int16 `yaml:"min_produce_version"`
+	// MinFetchVersion is the oldest Fetch version the broker answers.
+	// The versions before 4 are answered with the message sets a consumer
+	// of them reads, written back from the batches the log keeps. Zero,
+	// the oldest, is what a broker answers every client with; a deployment
+	// whose clients are all newer may raise it, to what Kafka 3.9 answers
+	// at the least (4).
+	MinFetchVersion int16 `yaml:"min_fetch_version"`
 }
 
 // Storage selects the storage backend.
@@ -299,6 +320,8 @@ func (l *Loaded) Broker() (riverstream.Config, error) {
 	if f.Engine.Coordinator.MaxRebalanceTimeout != nil {
 		cfg.Engine.Coordinator.MaxRebalanceTimeout = *f.Engine.Coordinator.MaxRebalanceTimeout
 	}
+	cfg.Kafka.MinProduceVersion = f.Kafka.MinProduceVersion
+	cfg.Kafka.MinFetchVersion = f.Kafka.MinFetchVersion
 	cfg.Listeners = nil
 	for _, in := range f.Listeners {
 		out := riverstream.Listener{
