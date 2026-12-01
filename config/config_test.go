@@ -318,6 +318,11 @@ func TestEveryConfigFieldComesFromTheFile(t *testing.T) {
 		"Engine.DefaultPartitions": true,
 		"Engine.AutoCreateStreams": true,
 		"Engine.MaxMessageBytes":   true,
+		// The vacuum's pacing, which a deployment sets by its traffic and
+		// its disk.
+		"Engine.VacuumInterval":   true,
+		"Engine.VacuumIdle":       true,
+		"Engine.VacuumMinReclaim": true,
 		// The coordinator's settings, as far as the file reaches them.
 		"Engine.Coordinator.EmptyGroupTTL":       true,
 		"Engine.Coordinator.MaxRebalanceTimeout": true,

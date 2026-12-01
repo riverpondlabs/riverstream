@@ -82,6 +82,18 @@ type Engine struct {
 	AutoCreateTopics *bool `yaml:"auto_create_topics"`
 	// MaxMessageBytes is the largest batch of records a topic takes.
 	MaxMessageBytes *int `yaml:"max_message_bytes"`
+	// VacuumInterval is how often the storage is looked at for a vacuum
+	// of its idle moments, as a Go duration such as "1m". The storage
+	// answers the look only when it can be vacuumed.
+	VacuumInterval *time.Duration `yaml:"vacuum_interval"`
+	// VacuumIdle is how long without a produce the broker must have been
+	// when a vacuum runs, as a Go duration such as "1m". A negative one,
+	// such as "-1s", never finds the broker idle, which turns the
+	// automatic vacuum off.
+	VacuumIdle *time.Duration `yaml:"vacuum_idle"`
+	// VacuumMinReclaim is how many bytes of reclaimable room the storage
+	// must hold before a vacuum is worth its rewrite.
+	VacuumMinReclaim *int64 `yaml:"vacuum_min_reclaim"`
 	// Coordinator configures the consumer group coordinator. A field left
 	// nil is the coordinator's default.
 	Coordinator Coordinator `yaml:"coordinator"`
@@ -313,6 +325,15 @@ func (l *Loaded) Broker() (riverstream.Config, error) {
 	}
 	if f.Engine.MaxMessageBytes != nil {
 		cfg.Engine.MaxMessageBytes = *f.Engine.MaxMessageBytes
+	}
+	if f.Engine.VacuumInterval != nil {
+		cfg.Engine.VacuumInterval = *f.Engine.VacuumInterval
+	}
+	if f.Engine.VacuumIdle != nil {
+		cfg.Engine.VacuumIdle = *f.Engine.VacuumIdle
+	}
+	if f.Engine.VacuumMinReclaim != nil {
+		cfg.Engine.VacuumMinReclaim = *f.Engine.VacuumMinReclaim
 	}
 	if f.Engine.Coordinator.EmptyGroupTTL != nil {
 		cfg.Engine.Coordinator.EmptyGroupTTL = *f.Engine.Coordinator.EmptyGroupTTL
