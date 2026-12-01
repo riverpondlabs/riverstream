@@ -103,14 +103,16 @@ func (s *Server) apiVersions() []kmsg.ApiVersionsResponseApiKey {
 // answers: enough that a client finds everything it looks for. What is
 // left out is marked so, with why.
 //
-// Produce is answered from version 3, and Fetch from version 4, which are
-// the first to carry the record batch format every log is kept in; the
-// message sets before them are not read. A producer may not name a topic by
-// its id, which came with version 13, and a fetch may not either: neither
-// is answered past version 12. Nor is a batched FindCoordinator, or a
-// commit that names topics by id. Transactions, the next generation of
-// consumer groups (KIP-848), and ACLs are not kept: the ACL APIs are
-// answered with SECURITY_DISABLED, and the others are not answered at all.
+// Produce and Fetch are answered from the minimums the config names, and
+// default to the oldest versions there are: the Produce versions before 3
+// and the Fetch versions before 4 carry the message sets the log kept
+// before batches, which a producer's are turned into and a consumer's are
+// written back as. A producer may not name a topic by its id, which came
+// with version 13, and a fetch may not either: neither is answered past
+// version 12. Nor is a batched FindCoordinator, or a commit that names
+// topics by id. Transactions, the next generation of consumer groups
+// (KIP-848), and ACLs are not kept: the ACL APIs are answered with
+// SECURITY_DISABLED, and the others are not answered at all.
 func (s *Server) buildRoutes() {
 	// Handshake.
 	s.add(kmsg.ApiVersions, 0, 4, func() kmsg.Request { return &kmsg.ApiVersionsRequest{} }, handle(s.apiVersionsRequest))
@@ -125,8 +127,8 @@ func (s *Server) buildRoutes() {
 	s.add(kmsg.DescribeLogDirs, 0, 4, func() kmsg.Request { return &kmsg.DescribeLogDirsRequest{} }, handle(s.describeLogDirs))
 
 	// Records.
-	s.add(kmsg.Produce, 3, 12, func() kmsg.Request { return &kmsg.ProduceRequest{} }, handle(s.produce))
-	s.add(kmsg.Fetch, 4, 12, func() kmsg.Request { return &kmsg.FetchRequest{} }, handle(s.fetch))
+	s.add(kmsg.Produce, s.cfg.MinProduceVersion, maxProduceVersion, func() kmsg.Request { return &kmsg.ProduceRequest{} }, handle(s.produce))
+	s.add(kmsg.Fetch, s.cfg.MinFetchVersion, maxFetchVersion, func() kmsg.Request { return &kmsg.FetchRequest{} }, handle(s.fetch))
 	s.add(kmsg.ListOffsets, 0, 6, func() kmsg.Request { return &kmsg.ListOffsetsRequest{} }, handle(s.listOffsets))
 	s.addLatest(kmsg.DeleteRecords, 0, func() kmsg.Request { return &kmsg.DeleteRecordsRequest{} }, handle(s.deleteRecords))
 	s.addLatest(kmsg.InitProducerID, 0, func() kmsg.Request { return &kmsg.InitProducerIDRequest{} }, handle(s.initProducerID))

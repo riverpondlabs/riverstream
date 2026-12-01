@@ -38,7 +38,7 @@ func (s *Server) produce(r *request, q *kmsg.ProduceRequest) (*kmsg.ProduceRespo
 	for i, t := range q.Topics {
 		answers[i] = make([]engine.PartitionResult, len(t.Partitions))
 		for j, p := range t.Partitions {
-			batches, err := batchesOf(p.Records)
+			batches, err := recordsOf(q.Version, p.Records)
 			if err != nil {
 				// What does not parse is corrupt, whatever is wrong
 				// with it.
@@ -107,6 +107,22 @@ func refusedProduce(q *kmsg.ProduceRequest, code errorCode, why string) *kmsg.Pr
 		resp.Topics = append(resp.Topics, out)
 	}
 	return &resp
+}
+
+// recordsOf parses the records a producer sent to a partition. From version
+// 3 they are record batches, which the log keeps as they are; before it they
+// are message sets, which become batches of the records they carry, so that
+// a producer of the versions before batches is answered as Kafka answers
+// it.
+func recordsOf(version int16, data []byte) ([]*record.Batch, error) {
+	if version < 3 {
+		batches, err := record.ParseMessageSets(data)
+		if err != nil {
+			return nil, errors.Wrap(err, errors.CorruptRecord)
+		}
+		return batches, nil
+	}
+	return batchesOf(data)
 }
 
 // batchesOf parses the record batches a producer sent to a partition, of

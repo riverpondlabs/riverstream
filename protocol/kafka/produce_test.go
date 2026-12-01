@@ -81,6 +81,55 @@ func TestProduceAndFetch(t *testing.T) {
 	}
 }
 
+// The versions before batches carry message sets: a producer of them is
+// answered as Kafka answers it, and what it sent is read back whole by a
+// consumer of any version.
+func TestProduceAndFetchLegacyFormats(t *testing.T) {
+	b := startBroker(t, nil, nil)
+	c := dial(t, b)
+	ctx := context.Background()
+	for _, pv := range []int16{0, 1, 2} {
+		t.Run(fmt.Sprintf("produce version %d", pv), func(t *testing.T) {
+			topic := fmt.Sprintf("legacy-%d", pv)
+			createTopic(ctx, t, c, topic, 1)
+
+			// The message format a producer of the version sends: the
+			// first version's messages carry no timestamp, and the two
+			// after carry one.
+			format := byte(0)
+			if pv > 0 {
+				format = 1
+			}
+			first := produce(ctx, t, c, pv, topic, 0, messageSetOf(format, "k", 1000, "v1", "v2"))
+			if first.ErrorCode != 0 || first.BaseOffset != 0 {
+				t.Errorf("the first set: %+v", first)
+			}
+			second := produce(ctx, t, c, pv, topic, 0, messageSetOf(format, "k", 2000, "v3"))
+			if second.BaseOffset != 2 {
+				t.Errorf("the second set sits at %d, want 2", second.BaseOffset)
+			}
+
+			// A consumer of any version reads them: the versions before
+			// batches as message sets, and the ones after as batches.
+			for _, fv := range []int16{0, 1, 2, 3, 12} {
+				got := fetch(ctx, t, c, fv, topic, 0, 0, fetchOptions{})
+				if got.ErrorCode != 0 || got.HighWatermark != 3 {
+					t.Errorf("fetch version %d: %+v", fv, got)
+				}
+				var values []string
+				if fv < 4 {
+					values = messagesIn(t, got.RecordBatches)
+				} else {
+					values = valuesIn(t, got.RecordBatches)
+				}
+				if !slices.Equal(values, []string{"v1", "v2", "v3"}) {
+					t.Errorf("fetch version %d reads %q", fv, values)
+				}
+			}
+		})
+	}
+}
+
 // A partition may carry more than one batch in a request. They all go in,
 // in order, under the offset of the first.
 func TestProduceManyBatches(t *testing.T) {

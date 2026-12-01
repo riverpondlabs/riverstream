@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -19,6 +20,15 @@ const (
 	kafkaConnectionIdle       = 10 * time.Minute // connections.max.idle.ms
 	kafkaIOIdle               = 30 * time.Second // connections.max.idle.ms applies per request
 	kafkaDefaultNodeID        = int32(1)
+)
+
+// The newest Produce and Fetch versions the broker answers, which a config
+// may not name a minimum past. A producer may not name a topic by its id,
+// which came with version 13, and a fetch may not either: neither is
+// answered past version 12.
+const (
+	maxProduceVersion = 12
+	maxFetchVersion   = 12
 )
 
 // Config is how the Kafka protocol is served. A zero field takes its default.
@@ -50,6 +60,16 @@ type Config struct {
 	// Auth authenticates the connections. With none, anyone may use the
 	// broker.
 	Auth auth.Authenticator
+	// MinProduceVersion is the oldest Produce version the broker answers,
+	// for a deployment whose clients are older than the record batch
+	// format the versions before 3 send. The zero is the oldest there is;
+	// the newest is maxProduceVersion.
+	MinProduceVersion int16
+	// MinFetchVersion is the oldest Fetch version the broker answers. The
+	// versions before 4 are answered with the message sets a consumer of
+	// them reads. The zero is the oldest there is; the newest is
+	// maxFetchVersion.
+	MinFetchVersion int16
 	// AdminPrincipals are the authenticated users allowed to administer
 	// the broker over the protocol. With authentication off, everyone is;
 	// with it on and none named, no one is.
@@ -98,6 +118,10 @@ func (c Config) Validate() error {
 		return errors.New("kafka: a limit is negative")
 	case c.PreAuthMaxFrameBytes > c.MaxFrameBytes:
 		return errors.New("kafka: PreAuthMaxFrameBytes is above MaxFrameBytes")
+	case c.MinProduceVersion < 0 || c.MinProduceVersion > maxProduceVersion:
+		return fmt.Errorf("kafka: MinProduceVersion is %d, where the broker answers 0 to %d", c.MinProduceVersion, maxProduceVersion)
+	case c.MinFetchVersion < 0 || c.MinFetchVersion > maxFetchVersion:
+		return fmt.Errorf("kafka: MinFetchVersion is %d, where the broker answers 0 to %d", c.MinFetchVersion, maxFetchVersion)
 	}
 	return nil
 }

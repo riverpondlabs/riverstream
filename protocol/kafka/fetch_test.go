@@ -93,6 +93,40 @@ func TestFetchBounds(t *testing.T) {
 	}
 }
 
+// What a consumer of the old formats reads carries the timestamps the
+// producer stamped: the messages of the second format each carry theirs,
+// and the first format carries none.
+func TestFetchLegacyTimestamps(t *testing.T) {
+	b := startBroker(t, nil, nil)
+	c := dial(t, b)
+	ctx := context.Background()
+	createTopic(ctx, t, c, "orders", 1)
+	produce(ctx, t, c, 9, "orders", 0, records("k", 1000, "v1", "v2"))
+
+	stampsOf := func(version int16) []int64 {
+		t.Helper()
+		batches, err := record.ParseMessageSets(fetch(ctx, t, c, version, "orders", 0, 0, fetchOptions{}).RecordBatches)
+		if err != nil {
+			t.Fatalf("fetch version %d: parse: %v", version, err)
+		}
+		var stamps []int64
+		for _, batch := range batches {
+			list, err := batch.Records()
+			if err != nil {
+				t.Fatalf("fetch version %d: records: %v", version, err)
+			}
+			stamps = append(stamps, list[0].Timestamp)
+		}
+		return stamps
+	}
+	if got := stampsOf(1); !slices.Equal(got, []int64{1000, 1001}) {
+		t.Errorf("the messages of the second format are stamped %v, want 1000 and 1001", got)
+	}
+	if got := stampsOf(0); !slices.Equal(got, []int64{-1, -1}) {
+		t.Errorf("the messages of the first format are stamped %v, where they carry none", got)
+	}
+}
+
 // A reader asking for more than is there yet waits for it, up to how long
 // it asks to; and it stops waiting once it has as much as it asked for.
 func TestFetchWaits(t *testing.T) {

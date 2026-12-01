@@ -1,9 +1,11 @@
 package kafka
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/engine"
+	"github.com/riverpondlabs/riverstream/record"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -43,12 +45,56 @@ func (s *Server) fetch(r *request, q *kmsg.FetchRequest) (*kmsg.FetchResponse, e
 				entry.ErrorCode = int16(codeOf(read.Err))
 			}
 			entry.HighWatermark, entry.LastStableOffset, entry.LogStartOffset = read.LogEndOffset, read.LastStableOffset, read.LogStartOffset
-			for _, b := range read.Batches {
-				entry.RecordBatches = append(entry.RecordBatches, b.Bytes()...)
+			if q.Version < 4 {
+				// A consumer before version 4 reads message sets, which
+				// the batches are written back as, in the message
+				// format its version reads.
+				sets, err := record.AppendMessageSets(nil, read.Batches, messageFormatOf(q.Version))
+				if err != nil {
+					return nil, fmt.Errorf("kafka: a fetch in version %d: %w", q.Version, err)
+				}
+				entry.RecordBatches = sets
+			} else {
+				for _, b := range read.Batches {
+					entry.RecordBatches = append(entry.RecordBatches, b.Bytes()...)
+				}
 			}
 			out.Partitions = append(out.Partitions, *entry)
 		}
 		resp.Topics = append(resp.Topics, out)
 	}
 	return &resp, nil
+}
+
+// messageFormatOf is the message format a fetch request's version reads: a
+// consumer in version 0 reads the messages of the first format, which carry
+// no timestamp, and one in the three versions after reads the messages of
+// the second.
+func messageFormatOf(version int16) byte {
+	if version == 0 {
+		return 0
+	}
+	return 1
+}
+
+// refusedFetch is the answer to a fetch request that was not taken as a
+// whole: every partition in it has the error.
+func refusedFetch(q *kmsg.FetchRequest, code errorCode, why string) *kmsg.FetchResponse {
+	resp := kmsg.NewFetchResponse()
+	for _, t := range q.Topics {
+		out := kmsg.FetchResponseTopic{Topic: t.Topic}
+		for _, p := range t.Partitions {
+			out.Partitions = append(out.Partitions, kmsg.FetchResponseTopicPartition{
+				Partition: p.Partition,
+				ErrorCode: int16(code),
+				// The watermarks of a partition that is not read are
+				// none.
+				HighWatermark:    -1,
+				LastStableOffset: -1,
+				LogStartOffset:   -1,
+			})
+		}
+		resp.Topics = append(resp.Topics, out)
+	}
+	return &resp
 }

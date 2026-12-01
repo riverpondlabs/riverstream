@@ -176,6 +176,56 @@ func TestSaramaProduceAndConsume(t *testing.T) {
 	}
 }
 
+// The protocol of Kafka 0.10.2 is spoken as its clients speak it: a
+// producer sends message sets, and a consumer of the same version reads
+// them back. This is the protocol the clients of the versions before
+// batches speak, which the broker answers with what those mean.
+func TestSaramaLegacyProtocol(t *testing.T) {
+	b := startBroker(t, nil, nil)
+	cfg := saramaConfig(t, sarama.V0_10_2_1)
+
+	admin, err := sarama.NewClusterAdmin([]string{b.addr}, cfg)
+	if err != nil {
+		t.Fatalf("NewClusterAdmin: %v", err)
+	}
+	defer admin.Close()
+	topic := "legacy-sarama"
+	if err := admin.CreateTopic(topic, &sarama.TopicDetail{NumPartitions: 1, ReplicationFactor: 1}, false); err != nil {
+		t.Fatalf("CreateTopic: %v", err)
+	}
+
+	producer, err := sarama.NewSyncProducer([]string{b.addr}, cfg)
+	if err != nil {
+		t.Fatalf("NewSyncProducer: %v", err)
+	}
+	defer producer.Close()
+	var sent []string
+	for i := range 3 {
+		value := fmt.Sprintf("value-%d", i)
+		partition, offset, err := producer.SendMessage(&sarama.ProducerMessage{Topic: topic, Key: sarama.StringEncoder("k"), Value: sarama.StringEncoder(value), Timestamp: time.Now()})
+		if err != nil || partition != 0 || offset != int64(i) {
+			t.Errorf("SendMessage(%d): partition %d, offset %d, %v; want partition 0 at offset %d", i, partition, offset, err, i)
+		}
+		sent = append(sent, value)
+	}
+
+	consumer, err := sarama.NewConsumer([]string{b.addr}, cfg)
+	if err != nil {
+		t.Fatalf("NewConsumer: %v", err)
+	}
+	defer consumer.Close()
+	pc, err := consumer.ConsumePartition(topic, 0, sarama.OffsetOldest)
+	if err != nil {
+		t.Fatalf("ConsumePartition: %v", err)
+	}
+	if got := readMessages(t, pc, 3); !slices.Equal(got, sent) {
+		t.Errorf("the consumer read %q, want %q", got, sent)
+	}
+	if err := pc.Close(); err != nil {
+		t.Errorf("closing the partition: %v", err)
+	}
+}
+
 // The administration of topics works as at Kafka: made, described with
 // their config, changed, trimmed, and deleted. What the broker does not
 // keep is refused as at Kafka with it switched off.

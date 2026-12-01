@@ -170,7 +170,16 @@ func (c *connection) serve(ctx context.Context, frame []byte) (bool, error) {
 			}
 			return c.answer(kmsg.ApiVersions, len(frame), answer, started)
 		}
-		return false, fmt.Errorf("%w: %s version %d, where the broker answers %d to %d", errUnsupported, kmsg.NameForKey(key), version, rt.min, rt.max)
+		// Produce and Fetch carry an error per partition at every
+		// version, so a request in a version the route does not
+		// answer is refused in the version it asked in, as Kafka
+		// refuses one, and the connection goes on. What has no such
+		// answer closes the connection: there is nothing to answer
+		// it with.
+		if answer, ok := c.unsupportedAnswer(h, rt, version, body, flexible); ok {
+			return c.answer(rt.key, len(frame), answer, started)
+		}
+		return false, fmt.Errorf("%w: %s", errUnsupported, whyUnsupported(rt, version))
 	}
 	if !c.admitted(rt.key) {
 		return false, errNotAuthenticated
@@ -237,6 +246,43 @@ func (s *Server) unsupportedVersions() kmsg.Response {
 		}
 	}
 	return &kmsg.ApiVersionsResponse{ErrorCode: int16(errUnsupportedVersion), ApiKeys: mine}
+}
+
+// unsupportedAnswer is the frame of the answer to a Produce or Fetch request
+// in a version the route does not answer: every partition in it carries the
+// error, and the answer is written in the version the request asked in. The
+// second return says whether there was such an answer to give: a request
+// whose records do not read, and a producer that waits for no answer, have
+// none.
+func (c *connection) unsupportedAnswer(h requestHeader, rt *route, version int16, body []byte, flexible bool) ([]byte, bool) {
+	req := rt.newRequest()
+	req.SetVersion(version)
+	if err := req.ReadFrom(body); err != nil {
+		return nil, false
+	}
+	var resp kmsg.Response
+	switch q := req.(type) {
+	case *kmsg.ProduceRequest:
+		if q.Acks == 0 {
+			// A producer that asks for no answer gets none, and the
+			// connection is closed: there is nothing to tell it with.
+			return nil, false
+		}
+		resp = refusedProduce(q, errUnsupportedVersion, whyUnsupported(rt, version))
+	case *kmsg.FetchRequest:
+		resp = refusedFetch(q, errUnsupportedVersion, whyUnsupported(rt, version))
+	default:
+		return nil, false
+	}
+	resp.SetVersion(version)
+	answer, err := c.encode(h, flexible, resp)
+	return answer, err == nil
+}
+
+// whyUnsupported is what a request in a version the broker does not answer
+// is told of it.
+func whyUnsupported(rt *route, version int16) string {
+	return fmt.Sprintf("%s version %d, where the broker answers %d to %d", kmsg.NameForKey(int16(rt.key)), version, rt.min, rt.max)
 }
 
 // encode writes a response as a frame: its header, flexible or not as the

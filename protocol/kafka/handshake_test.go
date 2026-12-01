@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/riverpondlabs/riverstream/protocol/kafka"
+	"github.com/riverpondlabs/riverstream/store/mem"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -49,8 +51,8 @@ func TestApiVersions(t *testing.T) {
 			{kmsg.SASLHandshake, 0, 1},
 			{kmsg.Metadata, 0, 12},
 			{kmsg.DescribeLogDirs, 0, 4},
-			{kmsg.Produce, 3, 12},
-			{kmsg.Fetch, 4, 12},
+			{kmsg.Produce, 0, 12},
+			{kmsg.Fetch, 0, 12},
 			{kmsg.ListOffsets, 0, 6},
 			{kmsg.JoinGroup, 0, 9},
 			{kmsg.OffsetCommit, 0, 9},
@@ -132,6 +134,65 @@ func TestApiVersionsUnsupported(t *testing.T) {
 	}
 	if again := ask[*kmsg.ApiVersionsResponse](context.Background(), t, c, &kmsg.ApiVersionsRequest{Version: 4}); again.ErrorCode != 0 {
 		t.Errorf("asking again in version 4: error %d", again.ErrorCode)
+	}
+}
+
+// Produce and Fetch in a version below what the config answers are refused
+// in the version they asked in, partition by partition, and the connection
+// goes on: a client is told what is wrong, not cut off.
+func TestLegacyVersionsRefusedInPlace(t *testing.T) {
+	b := startServer(t, kafka.Config{ClusterID: "test-cluster", MinProduceVersion: 3, MinFetchVersion: 4, Logger: quiet()}, mem.New(), nil, nil)
+	c := dial(t, b)
+	ctx := context.Background()
+
+	// What the broker answers is what the config names.
+	versions := apiVersions(t, b, 0)
+	if first, last, ok := versionsOf(versions, kmsg.Produce); !ok || first != 3 || last != 12 {
+		t.Errorf("Produce is %d to %d, want 3 to 12", first, last)
+	}
+	if first, last, ok := versionsOf(versions, kmsg.Fetch); !ok || first != 4 || last != 12 {
+		t.Errorf("Fetch is %d to %d, want 4 to 12", first, last)
+	}
+
+	createTopic(ctx, t, c, "orders", 1)
+	produced := ask[*kmsg.ProduceResponse](ctx, t, c, &kmsg.ProduceRequest{
+		Version: 2,
+		Acks:    1,
+		Topics:  []kmsg.ProduceRequestTopic{toPartition("orders", 0, oneRecord("k", "v"))},
+	})
+	if p := produced.Topics[0].Partitions[0]; p.ErrorCode != 35 || p.BaseOffset != -1 {
+		t.Errorf("a produce in version 2 says %+v", p)
+	}
+	fetched := ask[*kmsg.FetchResponse](ctx, t, c, &kmsg.FetchRequest{
+		Version:       2,
+		ReplicaID:     -1,
+		MaxWaitMillis: 10,
+		MinBytes:      1,
+		Topics: []kmsg.FetchRequestTopic{{Topic: "orders", Partitions: []kmsg.FetchRequestTopicPartition{
+			{Partition: 0, FetchOffset: 0, PartitionMaxBytes: 1 << 20},
+		}}},
+	})
+	if p := fetched.Topics[0].Partitions[0]; p.ErrorCode != 35 || p.HighWatermark != -1 {
+		t.Errorf("a fetch in version 2 says %+v", p)
+	}
+
+	// The connection went on: it answers the next request, and the topic
+	// still takes what the versions from 3 send.
+	if again := ask[*kmsg.ApiVersionsResponse](ctx, t, c, &kmsg.ApiVersionsRequest{}); again.ErrorCode != 0 {
+		t.Errorf("asking again: error %d", again.ErrorCode)
+	}
+	if got := produce(ctx, t, c, 9, "orders", 0, oneRecord("k", "kept")); got.ErrorCode != 0 || got.BaseOffset != 0 {
+		t.Errorf("the topic took %+v", got)
+	}
+
+	// A producer that waits for no answer has none to be told with: the
+	// connection is closed, as a failed append of its kind is.
+	acked := dial(t, b)
+	if err := acked.Send(&kmsg.ProduceRequest{Version: 2, Acks: 0, Topics: []kmsg.ProduceRequestTopic{toPartition("orders", 0, oneRecord("k", "v"))}}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if _, err := acked.Request(ctx, &kmsg.ApiVersionsRequest{}); err == nil {
+		t.Error("the connection stayed open after an unanswered produce")
 	}
 }
 

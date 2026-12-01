@@ -51,6 +51,10 @@ func TestNewRefusesWhatItCannotServe(t *testing.T) {
 		{"a negative idle timeout", Config{IdleTimeout: -time.Second}},
 		{"a negative timeout", Config{Timeout: -time.Second}},
 		{"a pre-authentication limit over the frame limit", Config{MaxFrameBytes: 1 << 10, PreAuthMaxFrameBytes: 1 << 20}},
+		{"a negative produce version", Config{MinProduceVersion: -1}},
+		{"a produce version past the newest", Config{MinProduceVersion: 13}},
+		{"a negative fetch version", Config{MinFetchVersion: -1}},
+		{"a fetch version past the newest", Config{MinFetchVersion: 13}},
 	}
 	for _, c := range cases {
 		if _, err := New(c.cfg, e); err == nil {
@@ -111,7 +115,8 @@ func TestRouteVersions(t *testing.T) {
 		{kmsg.Metadata, 8, true, false},
 		{kmsg.Metadata, 9, true, true},
 		{kmsg.Metadata, 13, false, true},
-		{kmsg.Produce, 2, false, false},
+		{kmsg.Produce, 0, true, false},
+		{kmsg.Produce, 2, true, false},
 		{kmsg.Produce, 3, true, false},
 		{kmsg.Produce, 8, true, false},
 		{kmsg.Produce, 9, true, true},
@@ -120,7 +125,8 @@ func TestRouteVersions(t *testing.T) {
 		{kmsg.SASLAuthenticate, 0, true, false},
 		{kmsg.SASLAuthenticate, 2, true, true},
 		{kmsg.SASLAuthenticate, 9, false, true},
-		{kmsg.Fetch, 3, false, false},
+		{kmsg.Fetch, 0, true, false},
+		{kmsg.Fetch, 3, true, false},
 		{kmsg.Fetch, 4, true, false},
 		{kmsg.Fetch, 12, true, true},
 		{kmsg.Fetch, 13, false, true},

@@ -281,6 +281,38 @@ func valuesIn(t *testing.T, data []byte) []string {
 	return out
 }
 
+// messageSetOf is a message set of the format the magic names, of the
+// values, one message a record with the key, each stamped a millisecond
+// after the last: what a producer of the versions before batches sends.
+func messageSetOf(magic byte, key string, base int64, values ...string) []byte {
+	set, err := record.AppendMessageSets(nil, []*record.Batch{batchOf(key, base, values...)}, magic)
+	if err != nil {
+		panic(err)
+	}
+	return set
+}
+
+// messagesIn are the values of every message of the message sets a fetch
+// answer carries, in order.
+func messagesIn(t *testing.T, data []byte) []string {
+	t.Helper()
+	batches, err := record.ParseMessageSets(data)
+	if err != nil {
+		t.Fatalf("fetched message sets do not parse: %v", err)
+	}
+	var out []string
+	for _, batch := range batches {
+		list, err := batch.Records()
+		if err != nil {
+			t.Fatalf("records: %v", err)
+		}
+		for _, r := range list {
+			out = append(out, string(r.Value))
+		}
+	}
+	return out
+}
+
 // ptr returns a pointer to the string.
 func ptr(s string) *string {
 	return &s
