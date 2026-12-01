@@ -114,7 +114,7 @@ cluster's id from its first start; a config naming another id is refused.
   normal client must not be able to make or delete users. A listener with no
   authentication has no such boundary to enforce.
 - **Operations endpoint**: `admin.token` is required on every `/healthz`,
-  `/stats` and `/metrics` request when set, as a bearer token or
+  `/stats`, `/metrics` and `/vacuum` request when set, as a bearer token or
   `X-Admin-Token`. An endpoint on a non-loopback address without a token is
   logged as a warning at start.
 
@@ -134,6 +134,15 @@ With `admin.addr` set, the broker serves:
 | `/healthz` | the older name for `/readyz`                                |
 | `/stats`   | JSON: version, cluster, listeners, streams, groups, counts   |
 | `/metrics` | Prometheus: connections, requests and bytes by API           |
+| `/vacuum`  | POST: rewrite the storage now, answered with the bytes given back |
+
+`POST /vacuum` runs however busy the broker is, and appends wait behind it
+for as long as the rewrite takes; the vacuum the broker runs on its own
+waits for an idle moment instead — a minute without a produce, and 64 MiB of
+reclaimable room, both set by `engine.vacuum_idle` and
+`engine.vacuum_min_reclaim` (a `vacuum_idle` of `-1s` turns the automatic
+vacuum off). Deleted records leave the storage's file as large as it grew
+to hold them, and it is a vacuum that gives the room back.
 
 ### Docker
 

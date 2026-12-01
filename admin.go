@@ -5,24 +5,28 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	stderrors "errors"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/engine"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/internal/metrics"
 )
 
 // The operations endpoint's pages: whether the broker is well, what it has
-// done, and what it holds. They are read from the broker as it serves, and
-// hold nothing up but the storage's answer to a ping.
+// done, and what it holds, and its one command, to vacuum the storage. They
+// are read from the broker as it serves, and hold nothing up but the
+// storage's answer to a ping.
 const (
 	healthPath  = "/healthz"
 	livePath    = "/livez"
 	readyPath   = "/readyz"
 	statsPath   = "/stats"
 	metricsPath = "/metrics"
+	vacuumPath  = "/vacuum"
 )
 
 // adminHandler is the operations endpoint.
@@ -33,6 +37,7 @@ func (b *Broker) adminHandler() http.Handler {
 	mux.HandleFunc("GET "+readyPath, b.serveHealth)
 	mux.HandleFunc("GET "+statsPath, b.serveStats)
 	mux.HandleFunc("GET "+metricsPath, b.serveMetrics)
+	mux.HandleFunc("POST "+vacuumPath, b.serveVacuum)
 	if b.cfg.Admin.Token == "" {
 		return mux
 	}
@@ -129,6 +134,36 @@ type stats struct {
 	// Maintenance is what the retention/compaction loop has done.
 	Maintenance engine.MaintenanceStats `json:"maintenance"`
 	metrics.Stats
+}
+
+// vacuumAnswer is what a vacuum gave back, as the endpoint answers it.
+type vacuumAnswer struct {
+	// ReclaimedBytes is how much room the vacuum gave back.
+	ReclaimedBytes int64 `json:"reclaimed_bytes"`
+}
+
+// serveVacuum vacuums the storage, and answers how much room that gave
+// back. It is the one command of the endpoint: the vacuum of the broker's
+// idle moments runs on its own, and this one runs because it was asked for,
+// however busy the broker is. It takes as long as the storage is large, and
+// is given the request's own time to take it in, so a caller that goes away
+// cancels its vacuum.
+func (b *Broker) serveVacuum(w http.ResponseWriter, r *http.Request) {
+	reclaimed, err := b.engine.Vacuum(r.Context())
+	if err != nil {
+		if stderrors.Is(err, errors.Unsupported) {
+			http.Error(w, "the storage cannot be vacuumed: "+err.Error(), http.StatusNotImplemented)
+			return
+		}
+		http.Error(w, "the storage was not vacuumed: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(vacuumAnswer{ReclaimedBytes: reclaimed}); err != nil {
+		b.logger.Debug("the vacuum's answer was not written", "err", err)
+	}
 }
 
 // serveStats writes the broker's state and counts as JSON.

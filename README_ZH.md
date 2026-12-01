@@ -99,9 +99,9 @@ log:
   SCRAM 凭据。在开启认证的监听器上，这些接口只对 `admin_principals` 中列出的
   主体开放：认证不等于授权，普通客户端不能创建或删除用户。未开启认证的监听器
   没有这条边界。
-- **运维端点**：设置 `admin.token` 后，`/healthz`、`/stats`、`/metrics` 的每个
-  请求都要携带 bearer token 或 `X-Admin-Token`。绑定在非 loopback 地址且没有
-  token 时，启动会记录一条警告。
+- **运维端点**：设置 `admin.token` 后，`/healthz`、`/stats`、`/metrics`、
+  `/vacuum` 的每个请求都要携带 bearer token 或 `X-Admin-Token`。绑定在非
+  loopback 地址且没有 token 时，启动会记录一条警告。
 
 **协议层没有通用 ACL。** 监听器放行的客户端可以生产和消费；管理 SCRAM 用户的
 接口由 `admin_principals` 限定。需要更细粒度授权的部署仍应把 broker 放在可信
@@ -118,6 +118,13 @@ log:
 | `/healthz` | `/readyz` 的旧名字                                           |
 | `/stats`   | JSON：版本、集群、监听器、流、消费者组、计数                   |
 | `/metrics` | Prometheus 格式：连接数、请求数、按 API 统计的字节数            |
+| `/vacuum`  | POST：立即重写存储，返回归还的字节数                          |
+
+`POST /vacuum` 不管代理忙不忙都会执行，重写期间的写入会在它后面排队；代理自己
+的 vacuum 则等空闲时机——一分钟没有写入、且有 64 MiB 可回收空间，两者分别由
+`engine.vacuum_idle` 和 `engine.vacuum_min_reclaim` 设置（`vacuum_idle` 设为
+`-1s` 可关闭自动 vacuum）。被删除的记录不会让存储文件变小，只会把空间留给后续
+写入复用；真正把空间还给磁盘的是 vacuum。
 
 ### Docker
 

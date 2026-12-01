@@ -743,3 +743,60 @@ func TestLiveAndReady(t *testing.T) {
 		}
 	}
 }
+
+// The operations endpoint vacuums a storage that can be vacuumed and says
+// how much that gave back, and tells of a storage that cannot be.
+func TestAdminVacuum(t *testing.T) {
+	// A broker on a file, whose storage can be vacuumed.
+	b := newBroker(t, func(cfg *riverstream.Config) {
+		cfg.Storage.URL = "sqlite:" + filepath.Join(t.TempDir(), "stream.db")
+	})
+	served(t, b, nil)
+	resp, err := http.Post("http://"+b.AdminAddr()+"/vacuum", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer struct {
+		ReclaimedBytes int64 `json:"reclaimed_bytes"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+		t.Fatalf("the vacuum's answer: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || answer.ReclaimedBytes != 0 {
+		t.Errorf("vacuum of an empty storage: %d, %d bytes", resp.StatusCode, answer.ReclaimedBytes)
+	}
+	// The stats say what the vacuum did and what there is to do again.
+	resp, err = http.Get("http://" + b.AdminAddr() + "/stats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stats struct {
+		Maintenance struct {
+			Vacuum struct {
+				Runs              uint64 `json:"runs"`
+				ReclaimableBytes  int64  `json:"reclaimable_bytes"`
+				LastReclaimedSize int64  `json:"last_reclaimed_bytes"`
+			} `json:"vacuum"`
+		} `json:"maintenance"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&stats); err != nil {
+		t.Fatalf("stats: %v", err)
+	}
+	_ = resp.Body.Close()
+	if got := stats.Maintenance.Vacuum; got.Runs != 1 || got.ReclaimableBytes != 0 || got.LastReclaimedSize != 0 {
+		t.Errorf("the vacuum stats are %+v after one vacuum", got)
+	}
+
+	// The memory backend cannot be vacuumed, and the endpoint says so.
+	mem := newBroker(t, nil)
+	served(t, mem, nil)
+	resp, err = http.Post("http://"+mem.AdminAddr()+"/vacuum", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotImplemented {
+		t.Errorf("vacuum of a memory storage: status %d, want %d", resp.StatusCode, http.StatusNotImplemented)
+	}
+}

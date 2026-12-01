@@ -301,6 +301,11 @@ func (b *Broker) Run(ctx context.Context) error {
 			defer b.serving.Done()
 			_ = b.engine.RunMaintenance(b.serveCtx)
 		}()
+		b.serving.Add(1)
+		go func() {
+			defer b.serving.Done()
+			_ = b.engine.RunVacuum(b.serveCtx)
+		}()
 	}
 	b.mu.Unlock()
 	if !serving {
