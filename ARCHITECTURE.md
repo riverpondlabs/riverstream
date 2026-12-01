@@ -122,6 +122,16 @@ keys of the partition, which is what the answer needs, and not its values;
 the window is `compactReadBytes`, a variable so a test can shrink it and
 exercise the seams.
 
+**What deletion leaves, a vacuum gives back in the broker's idle moments.**
+Deleting records frees pages of the storage's file for reuse, and the file
+stays as large as it grew to hold them. A backend that can give the room
+back implements `VacuumStore`, and the engine vacuums it once it has gone
+long enough without a produce and the room is worth the rewrite, on its own
+ticker and counted beside the maintenance loop's work; the operations
+endpoint's one command, `POST /vacuum`, runs one however busy the broker is,
+which appends wait out behind the one writer. A rewrite holds no
+transaction: it runs on the write connection as a checkpoint does.
+
 **The coordinator settles on read, and is woken on time.** Each group's
 state is kept in memory and written whole to the backend with a version
 (CAS), so that another process cannot race it. What happens with time, a

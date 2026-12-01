@@ -71,6 +71,18 @@ type Config struct {
 	// stream's retention are removed, and compacted streams are
 	// compacted. The default is 10 minutes.
 	MaintenanceInterval time.Duration
+	// VacuumInterval is how often the engine looks whether the storage is
+	// idle enough and holds enough reclaimable room to be vacuumed, when
+	// the storage can be vacuumed at all. The default is a minute.
+	VacuumInterval time.Duration
+	// VacuumIdle is how long without an append the broker must have been
+	// when a vacuum runs, so that one never holds the writer up under
+	// traffic. A negative one, such as -1s, never finds the broker idle,
+	// which turns the automatic vacuum off. The default is a minute.
+	VacuumIdle time.Duration
+	// VacuumMinReclaim is how much reclaimable room the storage must hold
+	// before a vacuum is worth its rewrite. The default is 64 MiB.
+	VacuumMinReclaim int64
 	// MaxFetchWait is how long a read may wait for records, however long
 	// it asks to. The default is 5 minutes.
 	MaxFetchWait time.Duration
@@ -96,6 +108,9 @@ const (
 	defaultPartitions        = int32(1)
 	defaultMaxTimestampSkew  = time.Hour
 	defaultMaintenancePeriod = 10 * time.Minute
+	defaultVacuumInterval    = time.Minute
+	defaultVacuumIdle        = time.Minute
+	defaultVacuumMinReclaim  = 64 << 20
 	defaultMaxFetchWait      = 5 * time.Minute
 )
 
@@ -107,6 +122,9 @@ func DefaultConfig() Config {
 		MaxTimestampSkew:    defaultMaxTimestampSkew,
 		MaxDecodedBytes:     record.DefaultMaxDecodedBytes,
 		MaintenanceInterval: defaultMaintenancePeriod,
+		VacuumInterval:      defaultVacuumInterval,
+		VacuumIdle:          defaultVacuumIdle,
+		VacuumMinReclaim:    defaultVacuumMinReclaim,
 		MaxFetchWait:        defaultMaxFetchWait,
 		MaxFetchBytes:       kafkaDefaultMaxFetchBytes,
 	}
@@ -129,6 +147,15 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaintenanceInterval == 0 {
 		c.MaintenanceInterval = d.MaintenanceInterval
+	}
+	if c.VacuumInterval == 0 {
+		c.VacuumInterval = d.VacuumInterval
+	}
+	if c.VacuumIdle == 0 {
+		c.VacuumIdle = d.VacuumIdle
+	}
+	if c.VacuumMinReclaim == 0 {
+		c.VacuumMinReclaim = d.VacuumMinReclaim
 	}
 	if c.MaxFetchWait == 0 {
 		c.MaxFetchWait = d.MaxFetchWait
@@ -155,6 +182,10 @@ func (c Config) Validate() error {
 		return stderrors.New("engine: MaxDecodedBytes is negative")
 	case c.MaintenanceInterval < 0:
 		return stderrors.New("engine: MaintenanceInterval is negative")
+	case c.VacuumInterval < 0:
+		return stderrors.New("engine: VacuumInterval is negative")
+	case c.VacuumMinReclaim < 0:
+		return stderrors.New("engine: VacuumMinReclaim is negative")
 	case c.MaxFetchWait < 0:
 		return stderrors.New("engine: MaxFetchWait is negative")
 	case c.MaxFetchBytes < 0:

@@ -149,6 +149,8 @@ func TestNewTakesDefaultsAndRefusesNonsense(t *testing.T) {
 		"negative timestamp skew": {MaxTimestampSkew: -1},
 		"negative decoded limit":  {MaxDecodedBytes: -1},
 		"negative interval":       {MaintenanceInterval: -1},
+		"negative vacuum period":  {VacuumInterval: -1},
+		"negative vacuum room":    {VacuumMinReclaim: -1},
 		"negative fetch wait":     {MaxFetchWait: -1},
 		"negative fetch bytes":    {MaxFetchBytes: -1},
 	} {

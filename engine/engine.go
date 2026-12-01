@@ -46,6 +46,21 @@ type Engine struct {
 	maintenanceRuns     atomic.Uint64
 	maintenanceFailures atomic.Uint64
 	maintenanceLast     atomic.Int64
+
+	// vacuumer is the backend's vacuum, when it has one: the engine runs
+	// it in the broker's idle moments and on the operations endpoint's
+	// say-so, and vacuumMu keeps two of it from running at once.
+	// lastAppend is when a produce last came in, which is when the broker
+	// last stopped being idle, and the rest count the vacuums for the
+	// operations endpoint.
+	vacuumer          store.VacuumStore
+	vacuumMu          sync.Mutex
+	lastAppend        atomic.Int64
+	vacuumRuns        atomic.Uint64
+	vacuumFailures    atomic.Uint64
+	vacuumLast        atomic.Int64
+	vacuumReclaimed   atomic.Int64
+	vacuumReclaimable atomic.Int64
 }
 
 // MaintenanceStats is what the maintenance loop has done.
@@ -56,6 +71,26 @@ type MaintenanceStats struct {
 	Failures uint64 `json:"failures"`
 	// LastRun is when the latest pass started, or the zero time before one.
 	LastRun time.Time `json:"last_run"`
+	// Vacuum is what the storage's vacuums have done.
+	Vacuum VacuumStats `json:"vacuum"`
+}
+
+// VacuumStats is what the storage's vacuums have done, and what room there
+// is for one to do again.
+type VacuumStats struct {
+	// Runs is how many vacuums have run, and Failures how many ended with
+	// an error.
+	Runs     uint64 `json:"runs"`
+	Failures uint64 `json:"failures"`
+	// LastRun is when the latest vacuum started, or the zero time before
+	// one.
+	LastRun time.Time `json:"last_run"`
+	// LastReclaimedBytes is how much room the latest vacuum gave back.
+	LastReclaimedBytes int64 `json:"last_reclaimed_bytes"`
+	// ReclaimableBytes is the room a vacuum would give back, as of the
+	// vacuum loop's last look, and -1 when the storage cannot be vacuumed.
+	// It is nothing before the loop's first look.
+	ReclaimableBytes int64 `json:"reclaimable_bytes"`
 }
 
 // Maintenance returns what the maintenance loop has done.
@@ -69,6 +104,27 @@ func (e *Engine) Maintenance() MaintenanceStats {
 		Runs:     e.maintenanceRuns.Load(),
 		Failures: e.maintenanceFailures.Load(),
 		LastRun:  at,
+		Vacuum:   e.vacuumStats(),
+	}
+}
+
+// vacuumStats is what the storage's vacuums have done.
+func (e *Engine) vacuumStats() VacuumStats {
+	reclaimable := e.vacuumReclaimable.Load()
+	if e.vacuumer == nil {
+		reclaimable = -1
+	}
+	last := e.vacuumLast.Load()
+	var at time.Time
+	if last != 0 {
+		at = time.Unix(0, last).UTC()
+	}
+	return VacuumStats{
+		Runs:               e.vacuumRuns.Load(),
+		Failures:           e.vacuumFailures.Load(),
+		LastRun:            at,
+		LastReclaimedBytes: e.vacuumReclaimed.Load(),
+		ReclaimableBytes:   reclaimable,
 	}
 }
 
@@ -86,7 +142,8 @@ func New(cfg Config, s store.Store) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{cfg: cfg, log: cfg.Logger, store: s, cache: newStreamCache(), notify: newNotifier(), groups: groups, done: make(chan struct{})}, nil
+	vacuumer, _ := store.AsVacuumStore(s)
+	return &Engine{cfg: cfg, log: cfg.Logger, store: s, cache: newStreamCache(), notify: newNotifier(), groups: groups, vacuumer: vacuumer, done: make(chan struct{})}, nil
 }
 
 // Config returns the engine's configuration, with its defaults filled in.

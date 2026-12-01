@@ -73,6 +73,8 @@ type StreamResult struct {
 // result. An error for a stream, such as that it does not exist, is the
 // result of each of its partitions.
 func (e *Engine) Produce(ctx context.Context, req ProduceRequest) []StreamResult {
+	// A produce in flight is traffic, which a vacuum waits out.
+	e.lastAppend.Store(time.Now().UnixNano())
 	results := make([]StreamResult, len(req.Streams))
 	for i, s := range req.Streams {
 		// Every batch of a stream is checked against the same moment.
