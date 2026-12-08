@@ -27,8 +27,8 @@ func testVacuum(t *testing.T, open func(*testing.T) store.Store) {
 
 	// Two mebibytes go in, all but one batch comes out, and what came out is
 	// what a vacuum is to give back.
-	if _, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1}); err != nil {
-		t.Fatalf("CreateStream: %v", err)
+	if _, cerr := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1}); cerr != nil {
+		t.Fatalf("CreateStream: %v", cerr)
 	}
 	ref := domain.PartitionRef{Stream: "orders", Partition: 0}
 	value := bytes.Repeat([]byte{1}, 64<<10)
@@ -37,8 +37,8 @@ func testVacuum(t *testing.T, open func(*testing.T) store.Store) {
 		b.Add(0, 0, nil, value, nil)
 		mustAppend(ctx, t, s, ref, mustBuild(t, b, 0, 1000))
 	}
-	if _, err := s.Truncate(ctx, ref, 31); err != nil {
-		t.Fatalf("Truncate: %v", err)
+	if _, cerr := s.Truncate(ctx, ref, 31); cerr != nil {
+		t.Fatalf("Truncate: %v", cerr)
 	}
 	reclaimable, err = v.ReclaimableBytes(ctx)
 	wantNoError(t, err)
