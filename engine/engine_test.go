@@ -123,7 +123,7 @@ func watermarks(ctx context.Context, t *testing.T, e *Engine, stream string, par
 
 func TestNewTakesDefaultsAndRefusesNonsense(t *testing.T) {
 	cfg := DefaultConfig()
-	if cfg.DefaultPartitions != 1 || cfg.MaxMessageBytes != 1048588 || cfg.MaxTimestampSkew != time.Hour || cfg.MaxFetchBytes != 57671680 {
+	if cfg.DefaultPartitions != 1 || cfg.MaxMessageBytes != 1048588 || cfg.Retention != 7*24*time.Hour || cfg.MaxTimestampSkew != time.Hour || cfg.MaxFetchBytes != 57671680 {
 		t.Errorf("DefaultConfig = %+v", cfg)
 	}
 

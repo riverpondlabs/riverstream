@@ -191,6 +191,10 @@ func (e *Engine) AutoCreateStreams() bool { return e.cfg.AutoCreateStreams }
 // not set its own limit.
 func (e *Engine) MaxMessageBytes() int { return e.cfg.MaxMessageBytes }
 
+// Retention is how long records are kept on a stream that does not set its
+// own retention. A negative one keeps them for good.
+func (e *Engine) Retention() time.Duration { return e.cfg.Retention }
+
 // Principals returns the credentials users authenticate with, and whether the
 // backend keeps any. A caller that manages users over a protocol goes through
 // here rather than to the backend, so that the engine stays the one caller of

@@ -107,6 +107,48 @@ func TestRetentionByTime(t *testing.T) {
 	})
 }
 
+// The engine's own retention is what a stream that says nothing of its own
+// keeps; a stream's retention.ms still says its own.
+func TestRetentionOfTheEngine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		e, _ := newEngine(t, Config{Retention: time.Minute})
+		create(ctx, t, e, "orders", 1, nil)
+		create(ctx, t, e, "own", 1, map[string]string{"retention.ms": "120000"})
+		now := time.Now()
+		ago := func(d time.Duration) *record.Batch { return stamped(now.Add(-d).UnixMilli(), "k", "v") }
+		produce(ctx, t, e, "orders", 0, ago(2*time.Minute), ago(30*time.Second))
+		produce(ctx, t, e, "own", 0, ago(90*time.Second))
+
+		if err := e.SweepRetention(ctx); err != nil {
+			t.Fatalf("SweepRetention: %v", err)
+		}
+		if start, end := watermarks(ctx, t, e, "orders", 0); start != 1 || end != 2 {
+			t.Errorf("the engine's retention: the log runs from %d to %d, want 1 to 2", start, end)
+		}
+		// Ninety seconds is young enough for a stream of its own at two
+		// minutes, whatever the engine says.
+		if start, end := watermarks(ctx, t, e, "own", 0); start != 0 || end != 1 {
+			t.Errorf("a stream's own retention was overruled: the log runs from %d to %d, want 0 to 1", start, end)
+		}
+	})
+}
+
+// A negative retention of the engine's keeps records for good, as a negative
+// one on a stream does.
+func TestTheEngineKeepsRecordsForGoodWhenItsRetentionIsNegative(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{Retention: -time.Second})
+	create(ctx, t, e, "orders", 1, nil)
+	produce(ctx, t, e, "orders", 0, stamped(time.Now().Add(-100*time.Hour).UnixMilli(), "k", "v"))
+	if err := e.SweepRetention(ctx); err != nil {
+		t.Fatalf("SweepRetention: %v", err)
+	}
+	if start, end := watermarks(ctx, t, e, "orders", 0); start != 0 || end != 1 {
+		t.Errorf("a record of a broker that keeps them for good was removed: the log runs from %d to %d", start, end)
+	}
+}
+
 func TestRetentionBySize(t *testing.T) {
 	ctx := context.Background()
 	e, _ := newEngine(t, Config{})

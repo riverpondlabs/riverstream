@@ -65,6 +65,11 @@ type Config struct {
 	// does not set its own limit. The default is 1048588, which is
 	// Kafka's.
 	MaxMessageBytes int
+	// Retention is how long records are kept on a stream that does not set
+	// its own retention, as log.retention.ms sets it in Kafka. A negative
+	// one, such as -1s, keeps them for good. The default is 7 days, which
+	// is Kafka's.
+	Retention time.Duration
 	// MaxTimestampSkew is how far ahead of the engine's clock a record's
 	// timestamp may be. A record with a later one is refused. The default
 	// is an hour.
@@ -125,6 +130,7 @@ func DefaultConfig() Config {
 	return Config{
 		DefaultPartitions:   defaultPartitions,
 		MaxMessageBytes:     kafkaDefaultMaxMessageBytes,
+		Retention:           kafkaDefaultRetention,
 		MaxTimestampSkew:    defaultMaxTimestampSkew,
 		MaxDecodedBytes:     record.DefaultMaxDecodedBytes,
 		MaintenanceInterval: defaultMaintenancePeriod,
@@ -144,6 +150,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxMessageBytes == 0 {
 		c.MaxMessageBytes = d.MaxMessageBytes
+	}
+	if c.Retention == 0 {
+		c.Retention = d.Retention
 	}
 	if c.MaxTimestampSkew == 0 {
 		c.MaxTimestampSkew = d.MaxTimestampSkew
@@ -218,7 +227,7 @@ type streamSettings struct {
 func (e *Engine) parseSettings(config map[string]string) (streamSettings, error) {
 	s := streamSettings{
 		delete:          true,
-		retention:       kafkaDefaultRetention,
+		retention:       e.cfg.Retention,
 		retentionBytes:  -1,
 		maxMessageBytes: e.cfg.MaxMessageBytes,
 		timestampType:   record.CreateTime,
