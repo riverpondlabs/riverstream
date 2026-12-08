@@ -53,7 +53,7 @@ func (e *Engine) vacuumIfIdle(ctx context.Context) {
 	if reclaimable <= e.cfg.VacuumMinReclaim {
 		return
 	}
-	if _, err := e.vacuum(ctx); err != nil && ctx.Err() == nil {
+	if _, err := e.vacuum(ctx, e.cfg.VacuumMinReclaim); err != nil && ctx.Err() == nil {
 		e.log.Warn("vacuum failed", "err", err)
 	}
 }
@@ -67,17 +67,17 @@ func (e *Engine) Vacuum(ctx context.Context) (int64, error) {
 	if e.vacuumer == nil {
 		return 0, errors.New(errors.Unsupported, "the storage cannot be vacuumed")
 	}
-	return e.vacuum(ctx)
+	return e.vacuum(ctx, 0)
 }
 
 // vacuum runs one vacuum and counts it. The mutex keeps the loop's vacuum
 // and a called-for one from running at once: the storage would answer the
 // second with the little the first had left.
-func (e *Engine) vacuum(ctx context.Context) (int64, error) {
+func (e *Engine) vacuum(ctx context.Context, minReclaim int64) (int64, error) {
 	e.vacuumMu.Lock()
 	defer e.vacuumMu.Unlock()
 	e.vacuumLast.Store(time.Now().UnixNano())
-	reclaimed, err := e.vacuumer.Vacuum(ctx)
+	reclaimed, err := e.vacuumer.Vacuum(ctx, minReclaim)
 	e.vacuumRuns.Add(1)
 	if err != nil {
 		e.vacuumFailures.Add(1)

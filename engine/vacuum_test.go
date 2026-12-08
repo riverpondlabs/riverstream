@@ -30,10 +30,13 @@ func (v *vacuumStore) ReclaimableBytes(context.Context) (int64, error) {
 	return v.reclaimable, nil
 }
 
-func (v *vacuumStore) Vacuum(context.Context) (int64, error) {
+func (v *vacuumStore) Vacuum(_ context.Context, minReclaim int64) (int64, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.vacuums++
+	if v.reclaimable <= minReclaim {
+		return 0, nil
+	}
 	reclaimed := v.reclaimable
 	v.reclaimable = 0
 	return reclaimed, nil
