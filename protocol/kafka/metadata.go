@@ -17,7 +17,9 @@ import (
 //
 // A client may ask for a topic that does not exist. When both the client and
 // the broker are set to have topics made on demand, the topic is made with
-// the default partitions rather than answered with an error.
+// the default partitions rather than answered with an error. A client of the
+// versions before 4 cannot say whether it wants a missing topic made: its
+// ask is one to make it, as every ask was before the saying began.
 func (s *Server) metadata(r *request, q *kmsg.MetadataRequest) (*kmsg.MetadataResponse, error) {
 	host, port := r.listener()
 	resp := kmsg.NewMetadataResponse()
@@ -62,7 +64,12 @@ func (s *Server) metadata(r *request, q *kmsg.MetadataRequest) (*kmsg.MetadataRe
 		wanted, names = append(wanted, t), append(names, *t.Topic)
 	}
 
-	if q.AllowAutoTopicCreation && s.engine.AutoCreateStreams() {
+	// From version 4 a client says whether a missing topic may be made
+	// (KIP-430). Before it there was no saying no: every ask after a topic
+	// nobody made was one to make it, which is how the broker reads those
+	// versions still.
+	allow := q.AllowAutoTopicCreation || q.Version < 4
+	if allow && s.engine.AutoCreateStreams() {
 		// A missing topic is made rather than reported, so that a
 		// client finding a topic nobody made yet finds it there.
 		if _, err := s.engine.EnsureStreams(r.ctx, names); err != nil {

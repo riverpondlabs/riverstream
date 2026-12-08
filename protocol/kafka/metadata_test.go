@@ -2,6 +2,7 @@ package kafka_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -126,6 +127,34 @@ func TestMetadataAutoCreatesTopics(t *testing.T) {
 			resp = ask[*kmsg.MetadataResponse](ctx, t, c, &kmsg.MetadataRequest{Version: 12, Topics: []kmsg.MetadataRequestTopic{{Topic: ptr("other")}}})
 			if got := resp.Topics[0]; got.ErrorCode != 3 {
 				t.Errorf("a client that allows nothing got %+v", got)
+			}
+		})
+	}
+}
+
+// The versions before 4 have no field to say whether a missing topic may be
+// made, and the broker takes every one of them to say yes, as it did before
+// the field was there to send.
+func TestMetadataAutoCreatesTopicsOfOldVersions(t *testing.T) {
+	for _, tc := range []struct {
+		version int16
+		auto    bool
+		want    int16
+	}{
+		{0, true, 0},
+		{1, true, 0},
+		{3, true, 0},
+		{1, false, 3},
+	} {
+		t.Run(fmt.Sprintf("version %d, auto %v", tc.version, tc.auto), func(t *testing.T) {
+			b := startBroker(t, nil, func(cfg *engine.Config) {
+				cfg.AutoCreateStreams = tc.auto
+				cfg.DefaultPartitions = 5
+			})
+			c := dial(t, b)
+			resp := metadataOf(context.Background(), t, c, tc.version, "fresh")
+			if got := resp.Topics[0]; got.ErrorCode != tc.want {
+				t.Errorf("error %d, want %d", got.ErrorCode, tc.want)
 			}
 		})
 	}

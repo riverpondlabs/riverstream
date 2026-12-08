@@ -196,6 +196,55 @@ func TestProduceRefusesPartitions(t *testing.T) {
 	}
 }
 
+// A topic nobody made is made by the produce itself, in every format a
+// producer sends, when the broker is set to make one there; otherwise the
+// produce is refused as one to a missing topic, as Kafka's broker refuses it.
+func TestProduceMakesATopicOnDemand(t *testing.T) {
+	for _, pv := range []int16{0, 2, 3, 12} {
+		t.Run(fmt.Sprintf("produce version %d", pv), func(t *testing.T) {
+			b := startBroker(t, nil, func(cfg *engine.Config) {
+				cfg.AutoCreateStreamsOnProduce = true
+				cfg.DefaultPartitions = 2
+			})
+			c := dial(t, b)
+			ctx := context.Background()
+
+			// What a producer of the version sends: a message set before
+			// version 3, a batch from it on.
+			sent := records("k", 1000, "v1")
+			if pv < 3 {
+				format := byte(0)
+				if pv > 0 {
+					format = 1
+				}
+				sent = messageSetOf(format, "k", 1000, "v1")
+			}
+			got := produce(ctx, t, c, pv, "fresh", 1, sent)
+			if got.ErrorCode != 0 || got.BaseOffset != 0 {
+				t.Errorf("the batch: %+v", got)
+			}
+			// The topic was made with the default partitions, and what was
+			// sent is there to read.
+			meta := metadataOf(ctx, t, c, 12, "fresh")
+			if m := meta.Topics[0]; m.ErrorCode != 0 || len(m.Partitions) != 2 {
+				t.Errorf("the topic was not made with the default partitions: %+v", m)
+			}
+			if got := valuesIn(t, fetch(ctx, t, c, 12, "fresh", 1, 0, fetchOptions{}).RecordBatches); !slices.Equal(got, []string{"v1"}) {
+				t.Errorf("partition 1 holds %q", got)
+			}
+		})
+	}
+
+	t.Run("off", func(t *testing.T) {
+		b := startBroker(t, nil, nil)
+		c := dial(t, b)
+		got := produce(context.Background(), t, c, 9, "fresh", 0, oneRecord("k", "v"))
+		if got.ErrorCode != 3 {
+			t.Errorf("a missing topic: error %d, want 3", got.ErrorCode)
+		}
+	})
+}
+
 // What a producer asks for and cannot have is refused as a whole, and
 // nothing of it is appended.
 func TestProduceRefused(t *testing.T) {
