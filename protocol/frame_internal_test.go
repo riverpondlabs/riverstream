@@ -3,6 +3,7 @@ package protocol
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -88,5 +89,92 @@ func TestReadFrameGrowsItsBufferByDoubling(t *testing.T) {
 	// fewer than the frame of one byte.
 	if got := allocsToRead(wire(size), last); got != one-1 {
 		t.Errorf("a frame read into a buffer that holds it takes %g allocations, want %g", got, one-1)
+	}
+}
+
+// wireConn keeps what is written to it, and counts the writes.
+type wireConn struct {
+	net.Conn
+	writes int
+	wire   bytes.Buffer
+}
+
+func (c *wireConn) Write(p []byte) (int, error) {
+	c.writes++
+	return c.wire.Write(p)
+}
+
+func (c *wireConn) SetWriteDeadline(time.Time) error { return nil }
+
+// A frame goes on a connection in one write, its length first. The length
+// and the bytes written apart are two segments on the wire, and a relay that
+// holds the second back until the first is acknowledged holds the answer back
+// with it.
+func TestAFrameIsWrittenInOneGo(t *testing.T) {
+	c := &wireConn{}
+	if err := Framed([]byte("answer")).Write(c, FrameLimits{}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if c.writes != 1 {
+		t.Errorf("the frame took %d writes, want 1", c.writes)
+	}
+	if want := append([]byte{0, 0, 0, 6}, "answer"...); !bytes.Equal(c.wire.Bytes(), want) {
+		t.Errorf("on the wire: % x, want % x", c.wire.Bytes(), want)
+	}
+}
+
+// What is appended to a frame made with NewFrame is the frame, behind a
+// length the frame did not have until it was written.
+func TestAFrameIsBuiltBehindItsLength(t *testing.T) {
+	frame := NewFrame(8)
+	frame = append(frame, "made up"...)
+	if got := frame.Bytes(); string(got) != "made up" {
+		t.Fatalf("the frame says %q, want %q", got, "made up")
+	}
+	c := &wireConn{}
+	if err := frame.Write(c, FrameLimits{}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if want := append([]byte{0, 0, 0, 7}, "made up"...); !bytes.Equal(c.wire.Bytes(), want) {
+		t.Errorf("on the wire: % x, want % x", c.wire.Bytes(), want)
+	}
+}
+
+// A frame past a chunk is written a chunk at a time, and comes back whole.
+func TestALargeFrameIsWrittenInChunks(t *testing.T) {
+	body := bytes.Repeat([]byte{7}, 2*Chunk+1)
+	c := &wireConn{}
+	if err := Framed(body).Write(c, FrameLimits{}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if c.writes != 3 {
+		t.Errorf("a frame of two chunks and a byte took %d writes, want 3", c.writes)
+	}
+	wire := c.wire.Bytes()
+	if len(wire) != FrameHeader+len(body) || int(binary.BigEndian.Uint32(wire)) != len(body) || !bytes.Equal(wire[FrameHeader:], body) {
+		t.Errorf("on the wire: %d bytes, the first four % x", len(wire), wire[:FrameHeader])
+	}
+}
+
+// Framed holds a copy of its body: what the caller does with the body
+// afterwards is of no consequence.
+func TestFramedCopiesItsBody(t *testing.T) {
+	body := []byte("answer")
+	frame := Framed(body)
+	body[0] = 'A'
+	if got := frame.Bytes(); string(got) != "answer" {
+		t.Errorf("the frame says %q, want %q", got, "answer")
+	}
+}
+
+// A frame too short to hold a length writes nothing.
+func TestAFrameShorterThanItsLengthIsRefused(t *testing.T) {
+	c := &wireConn{}
+	short := Frame{0}
+	if err := short.Write(c, FrameLimits{}); !errors.Is(err, errShortFrame) {
+		t.Errorf("err = %v, want errShortFrame", err)
+	}
+	if c.writes != 0 {
+		t.Errorf("%d writes were made for a frame with no length", c.writes)
 	}
 }

@@ -12,8 +12,8 @@ import (
 )
 
 // echo is a Server for the tests. It answers every frame with the same
-// frame after holding it for a while, counts what it answered, and tells,
-// on held, when it takes a frame in hand.
+// frame after holding it for a while, counts what it took in hand to answer,
+// and tells, on held, when it takes a frame in hand.
 type echo struct {
 	hold   time.Duration
 	served atomic.Int32
@@ -41,12 +41,14 @@ func (e *echo) Handle(ctx context.Context, conn net.Conn) {
 		default:
 		}
 		// A request in hand is answered whatever becomes of the context:
-		// that is what Handle promises.
+		// that is what Handle promises. It is counted before it is
+		// answered, so that a client holding its answer never finds the
+		// count one behind it.
 		time.Sleep(e.hold)
-		if err := protocol.WriteFrame(conn, frame, limits); err != nil {
+		e.served.Add(1)
+		if err := protocol.Framed(frame).Write(conn, limits); err != nil {
 			return
 		}
-		e.served.Add(1)
 	}
 }
 
@@ -114,10 +116,10 @@ func dial(t *testing.T, addr string) net.Conn {
 var limits = protocol.FrameLimits{MaxBytes: 1 << 20, Timeout: 5 * time.Second}
 
 // send writes a frame.
-func send(t *testing.T, c net.Conn, frame []byte) {
+func send(t *testing.T, c net.Conn, body []byte) {
 	t.Helper()
-	if err := protocol.WriteFrame(c, frame, limits); err != nil {
-		t.Fatalf("write %q: %v", frame, err)
+	if err := protocol.Framed(body).Write(c, limits); err != nil {
+		t.Fatalf("write %q: %v", body, err)
 	}
 }
 
@@ -127,9 +129,9 @@ func receive(c net.Conn) ([]byte, error) {
 }
 
 // ask writes a frame and returns the echo of it.
-func ask(t *testing.T, c net.Conn, frame []byte) ([]byte, error) {
+func ask(t *testing.T, c net.Conn, body []byte) ([]byte, error) {
 	t.Helper()
-	if err := protocol.WriteFrame(c, frame, limits); err != nil {
+	if err := protocol.Framed(body).Write(c, limits); err != nil {
 		return nil, err
 	}
 	return receive(c)

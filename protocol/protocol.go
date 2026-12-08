@@ -9,8 +9,8 @@
 //
 // The package also holds what every request-response protocol over a
 // connection needs, so that one does not write it again: length-prefixed
-// frames read within limits, and the session a connection keeps between its
-// requests.
+// frames read within limits and written whole, and the session a connection
+// keeps between its requests.
 package protocol
 
 import (
@@ -115,26 +115,56 @@ func ReadFrame(conn net.Conn, buf []byte, limits FrameLimits) ([]byte, error) {
 	return frame, nil
 }
 
-// WriteFrame writes a frame: its four-byte big-endian length, and its bytes.
-// A write may take Timeout.
-func WriteFrame(conn net.Conn, frame []byte, limits FrameLimits) error {
-	var prefix [4]byte
-	binary.BigEndian.PutUint32(prefix[:], uint32(len(frame)))
-	if err := conn.SetWriteDeadline(deadline(limits.Timeout)); err != nil {
-		return err
+// FrameHeader is the bytes a frame's length takes in front of the frame's
+// bytes.
+const FrameHeader = 4
+
+// Frame is a frame ready to be written: its length in the first FrameHeader
+// bytes, and the bytes the length counts. Write writes the length in itself,
+// so that a frame is one buffer from end to end. A frame is made with
+// NewFrame, to have its bytes appended to it, or with Framed; a body that is
+// not behind its length cannot be written for one, as Write is the frame's
+// method and not a body's.
+type Frame []byte
+
+// NewFrame returns a frame with room for size bytes after its length, and
+// none in it yet: what is appended to it is what the frame says.
+func NewFrame(size int) Frame {
+	return make(Frame, FrameHeader, FrameHeader+size)
+}
+
+// Framed returns a frame that holds a copy of body behind its length.
+func Framed(body []byte) Frame {
+	return append(make(Frame, FrameHeader, FrameHeader+len(body)), body...)
+}
+
+// Bytes returns the frame's bytes: the ones its length counts.
+func (f Frame) Bytes() []byte { return f[FrameHeader:] }
+
+// errShortFrame reports a frame too short to hold a length.
+var errShortFrame = errors.New("protocol: a frame is shorter than its length")
+
+// Write writes the frame to the connection: its length, and the bytes the
+// length counts, a Chunk at a time. A write may take Timeout.
+//
+// The length and the bytes go in one write. Written apart they are two
+// segments on the wire, and a network between the broker and its client that
+// holds a small one back until the one before it is acknowledged, as Nagle's
+// algorithm has a relay do, holds every answer back with it.
+func (f Frame) Write(conn net.Conn, limits FrameLimits) error {
+	if len(f) < FrameHeader {
+		return errShortFrame
 	}
-	if _, err := conn.Write(prefix[:]); err != nil {
-		return err
-	}
-	for len(frame) > 0 {
+	binary.BigEndian.PutUint32(f, uint32(len(f)-FrameHeader))
+	for len(f) > 0 {
 		if err := conn.SetWriteDeadline(deadline(limits.Timeout)); err != nil {
 			return err
 		}
-		n := min(Chunk, len(frame))
-		if _, err := conn.Write(frame[:n]); err != nil {
+		n := min(Chunk, len(f))
+		if _, err := conn.Write(f[:n]); err != nil {
 			return err
 		}
-		frame = frame[n:]
+		f = f[n:]
 	}
 	return nil
 }
