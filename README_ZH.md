@@ -48,11 +48,6 @@ storage:
 cluster_id: my-cluster
 node_id: 1
 engine:
-  default_partitions: 3
-  auto_create_topics: true
-  auto_create_on_produce: false # 发消息时也创建不存在的 topic；非 Kafka 行为
-  max_message_bytes: 1048576
-  retention: 168h                # 消息保留时长，对应 Kafka 的 log.retention.ms；-1s 表示永久保留
   coordinator:
     empty_group_ttl: 168h     # 一周后遗忘被弃用的消费者组
     max_rebalance_timeout: 5m # 客户端不能把再均衡拖得更久
@@ -69,6 +64,16 @@ listeners:
     admin_principals: [alice]    # 谁可以通过协议管理 SCRAM 用户
   - name: local                 # 明文，且对本机所有人开放
     addr: 127.0.0.1:9093
+kafka:
+  # 0.8 起的所有客户端都能应答。抬高下限可拒绝 record batch 之前的版本，
+  # 与 Kafka 3.9 一致（3 和 4）：
+  # min_produce_version: 3
+  # min_fetch_version: 4
+  default_partitions: 3
+  auto_create_topics: true
+  auto_create_on_produce: false # 发消息时也创建不存在的 topic；非 Kafka 行为
+  max_message_bytes: 1048576
+  retention: 168h                # 消息保留时长，对应 Kafka 的 log.retention.ms；-1s 表示永久保留
 admin:
   addr: 127.0.0.1:9100
   token: change-me             # 可选；设置后每个请求都要带

@@ -55,11 +55,6 @@ storage:
 cluster_id: my-cluster
 node_id: 1
 engine:
-  default_partitions: 3
-  auto_create_topics: true
-  auto_create_on_produce: false # a produce to a missing topic makes it too; not Kafka's way
-  max_message_bytes: 1048576
-  retention: 168h                # how long records are kept, as Kafka's log.retention.ms; -1s keeps them for good
   coordinator:
     empty_group_ttl: 168h     # forget an abandoned group after a week
     max_rebalance_timeout: 5m # a client cannot make a rebalance wait longer
@@ -81,6 +76,11 @@ kafka:
   # versions before record batches, as Kafka 3.9 does (3 and 4):
   # min_produce_version: 3
   # min_fetch_version: 4
+  default_partitions: 3
+  auto_create_topics: true
+  auto_create_on_produce: false # a produce to a missing topic makes it too; not Kafka's way
+  max_message_bytes: 1048576
+  retention: 168h                # how long records are kept, as Kafka's log.retention.ms; -1s keeps them for good
 admin:
   addr: 127.0.0.1:9100
   token: change-me             # optional; required on every request when set

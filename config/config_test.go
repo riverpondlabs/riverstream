@@ -63,12 +63,6 @@ storage:
   url: sqlite:/var/lib/riverstream/db
 cluster_id: a-cluster
 node_id: 7
-engine:
-  default_partitions: 3
-  auto_create_topics: true
-  auto_create_on_produce: true
-  max_message_bytes: 1048576
-  retention: 24h
 listeners:
   - name: clients
     addr: 0.0.0.0:9092
@@ -84,6 +78,11 @@ listeners:
 kafka:
   min_produce_version: 3
   min_fetch_version: 4
+  default_partitions: 3
+  auto_create_topics: true
+  auto_create_on_produce: true
+  max_message_bytes: 1048576
+  retention: 24h
 admin:
   addr: 127.0.0.1:9100
 log:
@@ -232,12 +231,7 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 		ClusterID: "every-field-cluster",
 		NodeID:    ptrTo(int32(7)),
 		Engine: Engine{
-			DefaultPartitions:   ptrTo(int32(11)),
-			AutoCreateTopics:    ptrTo(true),
-			AutoCreateOnProduce: ptrTo(true),
-			MaxMessageBytes:     ptrTo(12345),
-			Retention:           ptrTo(9 * time.Hour),
-			Coordinator:         Coordinator{EmptyGroupTTL: ptrTo(30 * time.Minute), MaxRebalanceTimeout: ptrTo(2 * time.Minute)},
+			Coordinator: Coordinator{EmptyGroupTTL: ptrTo(30 * time.Minute), MaxRebalanceTimeout: ptrTo(2 * time.Minute)},
 		},
 		Listeners: []Listener{{
 			Name:            "every-field",
@@ -249,7 +243,15 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 			Auth:            &Auth{Mechanisms: []string{"PLAIN"}},
 			AdminPrincipals: []string{"alice"},
 		}},
-		Kafka: Kafka{MinProduceVersion: 3, MinFetchVersion: 4},
+		Kafka: Kafka{
+			MinProduceVersion:   3,
+			MinFetchVersion:     4,
+			DefaultPartitions:   ptrTo(int32(11)),
+			AutoCreateTopics:    ptrTo(true),
+			AutoCreateOnProduce: ptrTo(true),
+			MaxMessageBytes:     ptrTo(12345),
+			Retention:           ptrTo(9 * time.Hour),
+		},
 		Admin: Admin{Addr: "127.0.0.1:19998", Token: "every-field-token"},
 		Log:   Log{Level: "debug"},
 	}}

@@ -38,8 +38,9 @@ type File struct {
 	// listener on 127.0.0.1:9092, at -addr or RIVERSTREAM_ADDR where
 	// either says.
 	Listeners []Listener `yaml:"listeners"`
-	// Kafka configures the Kafka protocol on every listener that speaks it.
-	// Every field left out is the oldest there is.
+	// Kafka holds the settings of the Kafka shape: the versions a client
+	// may ask in on every listener that speaks the protocol, and the
+	// broker semantics Kafka names, which the engine keeps.
 	Kafka Kafka `yaml:"kafka"`
 	// Admin is the operations endpoint.
 	Admin Admin `yaml:"admin"`
@@ -47,7 +48,9 @@ type File struct {
 	Log Log `yaml:"log"`
 }
 
-// Kafka configures the Kafka protocol on every listener that speaks it.
+// Kafka holds the settings a Kafka operator would look for together: the
+// versions a client may ask in, and the broker semantics Kafka itself names,
+// which the engine keeps whatever protocol speaks to it.
 type Kafka struct {
 	// MinProduceVersion is the oldest Produce version the broker answers.
 	// The versions before 3 carry the message sets the log kept before
@@ -63,17 +66,6 @@ type Kafka struct {
 	// whose clients are all newer may raise it, to what Kafka 3.9 answers
 	// at the least (4).
 	MinFetchVersion int16 `yaml:"min_fetch_version"`
-}
-
-// Storage selects the storage backend.
-type Storage struct {
-	// URL names the backend by its scheme: "sqlite:data/riverstream.db"
-	// keeps a file, and "memory://" keeps everything in memory.
-	URL string `yaml:"url"`
-}
-
-// Engine configures the engine. A field left nil is the engine's default.
-type Engine struct {
 	// DefaultPartitions is how many partitions a topic made without a
 	// number of its own has.
 	DefaultPartitions *int32 `yaml:"default_partitions"`
@@ -90,6 +82,19 @@ type Engine struct {
 	// retention of its own, as a Go duration such as "168h". A negative
 	// one, such as "-1s", keeps them for good.
 	Retention *time.Duration `yaml:"retention"`
+}
+
+// Storage selects the storage backend.
+type Storage struct {
+	// URL names the backend by its scheme: "sqlite:data/riverstream.db"
+	// keeps a file, and "memory://" keeps everything in memory.
+	URL string `yaml:"url"`
+}
+
+// Engine configures the engine. A field left nil is the engine's default.
+// The settings a Kafka operator would name live in Kafka: they say what the
+// broker does with topics and records, which every protocol speaks.
+type Engine struct {
 	// VacuumInterval is how often the storage is looked at for a vacuum
 	// of its idle moments, as a Go duration such as "1m". The storage
 	// answers the look only when it can be vacuumed.
@@ -325,21 +330,6 @@ func (l *Loaded) Broker() (riverstream.Config, error) {
 	if f.NodeID != nil {
 		cfg.NodeID = f.NodeID
 	}
-	if f.Engine.DefaultPartitions != nil {
-		cfg.Engine.DefaultPartitions = *f.Engine.DefaultPartitions
-	}
-	if f.Engine.AutoCreateTopics != nil {
-		cfg.Engine.AutoCreateStreams = *f.Engine.AutoCreateTopics
-	}
-	if f.Engine.AutoCreateOnProduce != nil {
-		cfg.Engine.AutoCreateStreamsOnProduce = *f.Engine.AutoCreateOnProduce
-	}
-	if f.Engine.MaxMessageBytes != nil {
-		cfg.Engine.MaxMessageBytes = *f.Engine.MaxMessageBytes
-	}
-	if f.Engine.Retention != nil {
-		cfg.Engine.Retention = *f.Engine.Retention
-	}
 	if f.Engine.VacuumInterval != nil {
 		cfg.Engine.VacuumInterval = *f.Engine.VacuumInterval
 	}
@@ -357,6 +347,21 @@ func (l *Loaded) Broker() (riverstream.Config, error) {
 	}
 	cfg.Kafka.MinProduceVersion = f.Kafka.MinProduceVersion
 	cfg.Kafka.MinFetchVersion = f.Kafka.MinFetchVersion
+	if f.Kafka.DefaultPartitions != nil {
+		cfg.Engine.DefaultPartitions = *f.Kafka.DefaultPartitions
+	}
+	if f.Kafka.AutoCreateTopics != nil {
+		cfg.Engine.AutoCreateStreams = *f.Kafka.AutoCreateTopics
+	}
+	if f.Kafka.AutoCreateOnProduce != nil {
+		cfg.Engine.AutoCreateStreamsOnProduce = *f.Kafka.AutoCreateOnProduce
+	}
+	if f.Kafka.MaxMessageBytes != nil {
+		cfg.Engine.MaxMessageBytes = *f.Kafka.MaxMessageBytes
+	}
+	if f.Kafka.Retention != nil {
+		cfg.Engine.Retention = *f.Kafka.Retention
+	}
 	cfg.Listeners = nil
 	for _, in := range f.Listeners {
 		out := riverstream.Listener{
