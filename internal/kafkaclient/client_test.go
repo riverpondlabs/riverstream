@@ -39,7 +39,7 @@ func TestRequestRoundTrip(t *testing.T) {
 		body := resp.AppendTo(nil)
 		answer := binary.BigEndian.AppendUint32(nil, 0)
 		answer = append(answer, body...)
-		server <- protocol.WriteFrame(serverConn, answer, protocol.FrameLimits{MaxBytes: 1 << 20, Timeout: 5 * time.Second})
+		server <- protocol.Framed(answer).Write(serverConn, protocol.FrameLimits{MaxBytes: 1 << 20, Timeout: 5 * time.Second})
 	}()
 
 	c := &Client{conn: clientConn}

@@ -110,7 +110,7 @@ func (c *Client) Request(ctx context.Context, req kmsg.Request) (kmsg.Response, 
 	if err != nil {
 		return nil, err
 	}
-	if err := protocol.WriteFrame(c.conn, frame, limits()); err != nil {
+	if err := frame.Write(c.conn, limits()); err != nil {
 		return nil, err
 	}
 	if err := c.prepare(ctx); err != nil {
@@ -133,7 +133,7 @@ func (c *Client) Send(req kmsg.Request) error {
 	if err != nil {
 		return err
 	}
-	return protocol.WriteFrame(c.conn, frame, limits())
+	return frame.Write(c.conn, limits())
 }
 
 // Token sends a bare SASL token, as version 0 of the handshake carries an
@@ -147,7 +147,7 @@ func (c *Client) Token(ctx context.Context, token []byte) ([]byte, error) {
 	if err := c.prepare(ctx); err != nil {
 		return nil, err
 	}
-	if err := protocol.WriteFrame(c.conn, token, limits()); err != nil {
+	if err := protocol.Framed(token).Write(c.conn, limits()); err != nil {
 		return nil, err
 	}
 	if err := c.prepare(ctx); err != nil {
@@ -212,26 +212,25 @@ func (c *Client) strand(err error) error {
 	return err
 }
 
-// requestFrame writes a request's header and body, as one frame's bytes.
-// The client id is a nullable string in every version of the header; a
-// flexible version ends the header with an empty tag section.
-func requestFrame(correlationID int32, req kmsg.Request) ([]byte, error) {
-	body := req.AppendTo(nil)
-	if body == nil {
-		// A request with nothing to say, such as ApiVersions version 0,
-		// encodes to nothing.
-		body = []byte{}
-	}
-	frame := make([]byte, 0, len(body)+16)
-	frame = binary.BigEndian.AppendUint16(frame, uint16(req.Key()))
-	frame = binary.BigEndian.AppendUint16(frame, uint16(req.GetVersion()))
-	frame = binary.BigEndian.AppendUint32(frame, uint32(correlationID))
-	frame = binary.BigEndian.AppendUint16(frame, uint16(len(clientID)))
-	frame = append(frame, clientID...)
+// requestFrame writes a request's header and body, as one frame behind its
+// length. The client id is a nullable string in every version of the header;
+// a flexible version ends the header with an empty tag section.
+func requestFrame(correlationID int32, req kmsg.Request) (protocol.Frame, error) {
+	buf := []byte(protocol.NewFrame(len(clientID) + 16))
+	buf = binary.BigEndian.AppendUint16(buf, uint16(req.Key()))
+	buf = binary.BigEndian.AppendUint16(buf, uint16(req.GetVersion()))
+	buf = binary.BigEndian.AppendUint32(buf, uint32(correlationID))
+	buf = binary.BigEndian.AppendUint16(buf, uint16(len(clientID)))
+	buf = append(buf, clientID...)
 	if req.IsFlexible() {
-		frame = append(frame, 0)
+		buf = append(buf, 0)
 	}
-	return append(frame, body...), nil
+	// A request with nothing to say, such as ApiVersions version 0,
+	// encodes to nothing.
+	if body := req.AppendTo(buf); body != nil {
+		buf = body
+	}
+	return protocol.Frame(buf), nil
 }
 
 // limits are how long a frame may be and how long the connection may take
