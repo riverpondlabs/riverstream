@@ -57,6 +57,7 @@ node_id: 1
 engine:
   default_partitions: 3
   auto_create_topics: true
+  auto_create_on_produce: false # a produce to a missing topic makes it too; not Kafka's way
   max_message_bytes: 1048576
   coordinator:
     empty_group_ttl: 168h     # forget an abandoned group after a week

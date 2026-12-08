@@ -66,6 +66,7 @@ node_id: 7
 engine:
   default_partitions: 3
   auto_create_topics: true
+  auto_create_on_produce: true
   max_message_bytes: 1048576
 listeners:
   - name: clients
@@ -101,7 +102,7 @@ log:
 	if cfg.Storage.URL != "sqlite:/var/lib/riverstream/db" || cfg.ClusterID != "a-cluster" || cfg.NodeID == nil || *cfg.NodeID != 7 {
 		t.Errorf("the config is %+v", cfg)
 	}
-	if cfg.Engine.DefaultPartitions != 3 || !cfg.Engine.AutoCreateStreams || cfg.Engine.MaxMessageBytes != 1048576 {
+	if cfg.Engine.DefaultPartitions != 3 || !cfg.Engine.AutoCreateStreams || !cfg.Engine.AutoCreateStreamsOnProduce || cfg.Engine.MaxMessageBytes != 1048576 {
 		t.Errorf("the engine is %+v", cfg.Engine)
 	}
 	clients := cfg.Listeners[0]
@@ -230,10 +231,11 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 		ClusterID: "every-field-cluster",
 		NodeID:    ptrTo(int32(7)),
 		Engine: Engine{
-			DefaultPartitions: ptrTo(int32(11)),
-			AutoCreateTopics:  ptrTo(true),
-			MaxMessageBytes:   ptrTo(12345),
-			Coordinator:       Coordinator{EmptyGroupTTL: ptrTo(30 * time.Minute), MaxRebalanceTimeout: ptrTo(2 * time.Minute)},
+			DefaultPartitions:   ptrTo(int32(11)),
+			AutoCreateTopics:    ptrTo(true),
+			AutoCreateOnProduce: ptrTo(true),
+			MaxMessageBytes:     ptrTo(12345),
+			Coordinator:         Coordinator{EmptyGroupTTL: ptrTo(30 * time.Minute), MaxRebalanceTimeout: ptrTo(2 * time.Minute)},
 		},
 		Listeners: []Listener{{
 			Name:            "every-field",
@@ -264,6 +266,7 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 		{"NodeID", *cfg.NodeID, int32(7)},
 		{"Engine.DefaultPartitions", cfg.Engine.DefaultPartitions, int32(11)},
 		{"Engine.AutoCreateStreams", cfg.Engine.AutoCreateStreams, true},
+		{"Engine.AutoCreateStreamsOnProduce", cfg.Engine.AutoCreateStreamsOnProduce, true},
 		{"Engine.MaxMessageBytes", cfg.Engine.MaxMessageBytes, 12345},
 		{"Engine.Coordinator.EmptyGroupTTL", cfg.Engine.Coordinator.EmptyGroupTTL, 30 * time.Minute},
 		{"Engine.Coordinator.MaxRebalanceTimeout", cfg.Engine.Coordinator.MaxRebalanceTimeout, 2 * time.Minute},
@@ -312,12 +315,13 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 func TestEveryConfigFieldComesFromTheFile(t *testing.T) {
 	// The fields a file sets, by their path into riverstream.Config.
 	settable := map[string]bool{
-		"Storage.URL":              true,
-		"ClusterID":                true,
-		"NodeID":                   true,
-		"Engine.DefaultPartitions": true,
-		"Engine.AutoCreateStreams": true,
-		"Engine.MaxMessageBytes":   true,
+		"Storage.URL":                       true,
+		"ClusterID":                         true,
+		"NodeID":                            true,
+		"Engine.DefaultPartitions":          true,
+		"Engine.AutoCreateStreams":          true,
+		"Engine.AutoCreateStreamsOnProduce": true,
+		"Engine.MaxMessageBytes":            true,
 		// The vacuum's pacing, which a deployment sets by its traffic and
 		// its disk.
 		"Engine.VacuumInterval":   true,

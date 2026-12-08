@@ -50,6 +50,7 @@ node_id: 1
 engine:
   default_partitions: 3
   auto_create_topics: true
+  auto_create_on_produce: false # 发消息时也创建不存在的 topic；非 Kafka 行为
   max_message_bytes: 1048576
   coordinator:
     empty_group_ttl: 168h     # 一周后遗忘被弃用的消费者组

@@ -80,6 +80,10 @@ type Engine struct {
 	// AutoCreateTopics has a topic nobody made made when a client asks
 	// for it and allows it.
 	AutoCreateTopics *bool `yaml:"auto_create_topics"`
+	// AutoCreateOnProduce has a topic nobody made made by the produce
+	// that names it, with the default partitions. Kafka's broker refuses
+	// such a produce, so this is riverstream's own behaviour.
+	AutoCreateOnProduce *bool `yaml:"auto_create_on_produce"`
 	// MaxMessageBytes is the largest batch of records a topic takes.
 	MaxMessageBytes *int `yaml:"max_message_bytes"`
 	// VacuumInterval is how often the storage is looked at for a vacuum
@@ -322,6 +326,9 @@ func (l *Loaded) Broker() (riverstream.Config, error) {
 	}
 	if f.Engine.AutoCreateTopics != nil {
 		cfg.Engine.AutoCreateStreams = *f.Engine.AutoCreateTopics
+	}
+	if f.Engine.AutoCreateOnProduce != nil {
+		cfg.Engine.AutoCreateStreamsOnProduce = *f.Engine.AutoCreateOnProduce
 	}
 	if f.Engine.MaxMessageBytes != nil {
 		cfg.Engine.MaxMessageBytes = *f.Engine.MaxMessageBytes
