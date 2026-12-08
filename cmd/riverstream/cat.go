@@ -160,9 +160,11 @@ func produceLines(ctx context.Context, c *kafkaclient.Client, topic string, part
 	return flush()
 }
 
-// partitionsOf is how many partitions the topic has.
+// partitionsOf is how many partitions the topic has. It asks for a topic
+// nobody made to be made, when the broker is set to make one: producing to
+// the topic is what cat is about to do.
 func partitionsOf(ctx context.Context, c *kafkaclient.Client, topic string) (int, error) {
-	meta, err := ask[*kmsg.MetadataResponse](ctx, c, &kmsg.MetadataRequest{Version: 12, Topics: []kmsg.MetadataRequestTopic{{Topic: &topic}}})
+	meta, err := ask[*kmsg.MetadataResponse](ctx, c, &kmsg.MetadataRequest{Version: 12, AllowAutoTopicCreation: true, Topics: []kmsg.MetadataRequestTopic{{Topic: &topic}}})
 	if err != nil {
 		return 0, err
 	}
