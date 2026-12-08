@@ -254,7 +254,7 @@ func (s *Server) unsupportedVersions() kmsg.Response {
 // second return says whether there was such an answer to give: a request
 // whose records do not read, and a producer that waits for no answer, have
 // none.
-func (c *connection) unsupportedAnswer(h requestHeader, rt *route, version int16, body []byte, flexible bool) ([]byte, bool) {
+func (c *connection) unsupportedAnswer(h requestHeader, rt *route, version int16, body []byte, flexible bool) (protocol.Frame, bool) {
 	req := rt.newRequest()
 	req.SetVersion(version)
 	if err := req.ReadFrom(body); err != nil {
@@ -285,23 +285,26 @@ func whyUnsupported(rt *route, version int16) string {
 	return fmt.Sprintf("%s version %d, where the broker answers %d to %d", kmsg.NameForKey(int16(rt.key)), version, rt.min, rt.max)
 }
 
-// encode writes a response as a frame: its header, flexible or not as the
-// request was, and its body at the response's version.
-func (c *connection) encode(h requestHeader, flexible bool, resp kmsg.Response) ([]byte, error) {
-	body := resp.AppendTo(nil)
-	if body == nil {
+// encode writes a response as a frame: its length, which WriteFrame fills
+// in; its header, flexible or not as the request was; and its body at the
+// response's version. The body is written straight into the frame, which
+// goes on the connection whole.
+func (c *connection) encode(h requestHeader, flexible bool, resp kmsg.Response) (protocol.Frame, error) {
+	// The length is only known once the body is written, so the frame
+	// grows from behind the room it takes.
+	frame := appendResponseHeader(protocol.NewFrame(64), h.correlationID, flexible)
+	if frame = protocol.Frame(resp.AppendTo(frame)); frame == nil {
 		return nil, fmt.Errorf("%w: a response did not encode", errMalformed)
 	}
-	frame := appendResponseHeader(make([]byte, 0, 5+len(body)), h.correlationID, flexible)
-	return append(frame, body...), nil
+	return frame, nil
 }
 
 // answer sends a response frame, and says whether to go on with the
 // connection. The observer is told of the request once its answer has been
 // written, or the write has failed.
-func (c *connection) answer(key kmsg.Key, requestBytes int, frame []byte, started time.Time) (bool, error) {
-	err := protocol.WriteFrame(c.conn, frame, c.server.limits)
-	c.server.requested(key, requestBytes, len(frame), time.Since(started), err != nil)
+func (c *connection) answer(key kmsg.Key, requestBytes int, frame protocol.Frame, started time.Time) (bool, error) {
+	err := frame.Write(c.conn, c.server.limits)
+	c.server.requested(key, requestBytes, len(frame.Bytes()), time.Since(started), err != nil)
 	if err != nil {
 		return false, err
 	}

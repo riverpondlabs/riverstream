@@ -106,7 +106,7 @@ func rawConn(t *testing.T, b *testBroker) net.Conn {
 // send writes bytes to the connection as a frame.
 func send(t *testing.T, conn net.Conn, frame []byte) {
 	t.Helper()
-	if err := protocol.WriteFrame(conn, frame, protocol.FrameLimits{}); err != nil {
+	if err := protocol.Framed(frame).Write(conn, protocol.FrameLimits{}); err != nil {
 		t.Fatalf("write a frame: %v", err)
 	}
 }

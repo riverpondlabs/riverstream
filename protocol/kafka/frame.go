@@ -3,6 +3,8 @@ package kafka
 import (
 	"encoding/binary"
 	"errors"
+
+	"github.com/riverpondlabs/riverstream/protocol"
 )
 
 // requestHeader is the head of a request: what request it is, and the id its
@@ -91,10 +93,10 @@ func takeTags(b []byte) (count int, rest []byte, err error) {
 	return int(n), b, nil
 }
 
-// appendResponseHeader writes the head of a response: the id of the request
-// it answers, and for a flexible request an empty tag section.
-func appendResponseHeader(dst []byte, correlationID int32, flexible bool) []byte {
-	dst = binary.BigEndian.AppendUint32(dst, uint32(correlationID))
+// appendResponseHeader writes the head of a response to a frame: the id of
+// the request it answers, and for a flexible request an empty tag section.
+func appendResponseHeader(dst protocol.Frame, correlationID int32, flexible bool) protocol.Frame {
+	dst = protocol.Frame(binary.BigEndian.AppendUint32(dst, uint32(correlationID)))
 	if flexible {
 		return append(dst, 0)
 	}

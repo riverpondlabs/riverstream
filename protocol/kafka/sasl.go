@@ -81,7 +81,7 @@ func (c *connection) saslToken(ctx context.Context, token []byte) error {
 	if len(reply) == 0 {
 		return nil
 	}
-	return protocol.WriteFrame(c.conn, reply, c.server.limits)
+	return protocol.Framed(reply).Write(c.conn, c.server.limits)
 }
 
 // authenticate takes the client's token in the exchange in progress, and
