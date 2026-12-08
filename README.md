@@ -59,6 +59,7 @@ engine:
   auto_create_topics: true
   auto_create_on_produce: false # a produce to a missing topic makes it too; not Kafka's way
   max_message_bytes: 1048576
+  retention: 168h                # how long records are kept, as Kafka's log.retention.ms; -1s keeps them for good
   coordinator:
     empty_group_ttl: 168h     # forget an abandoned group after a week
     max_rebalance_timeout: 5m # a client cannot make a rebalance wait longer

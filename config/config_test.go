@@ -68,6 +68,7 @@ engine:
   auto_create_topics: true
   auto_create_on_produce: true
   max_message_bytes: 1048576
+  retention: 24h
 listeners:
   - name: clients
     addr: 0.0.0.0:9092
@@ -102,7 +103,7 @@ log:
 	if cfg.Storage.URL != "sqlite:/var/lib/riverstream/db" || cfg.ClusterID != "a-cluster" || cfg.NodeID == nil || *cfg.NodeID != 7 {
 		t.Errorf("the config is %+v", cfg)
 	}
-	if cfg.Engine.DefaultPartitions != 3 || !cfg.Engine.AutoCreateStreams || !cfg.Engine.AutoCreateStreamsOnProduce || cfg.Engine.MaxMessageBytes != 1048576 {
+	if cfg.Engine.DefaultPartitions != 3 || !cfg.Engine.AutoCreateStreams || !cfg.Engine.AutoCreateStreamsOnProduce || cfg.Engine.MaxMessageBytes != 1048576 || cfg.Engine.Retention != 24*time.Hour {
 		t.Errorf("the engine is %+v", cfg.Engine)
 	}
 	clients := cfg.Listeners[0]
@@ -235,6 +236,7 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 			AutoCreateTopics:    ptrTo(true),
 			AutoCreateOnProduce: ptrTo(true),
 			MaxMessageBytes:     ptrTo(12345),
+			Retention:           ptrTo(9 * time.Hour),
 			Coordinator:         Coordinator{EmptyGroupTTL: ptrTo(30 * time.Minute), MaxRebalanceTimeout: ptrTo(2 * time.Minute)},
 		},
 		Listeners: []Listener{{
@@ -268,6 +270,7 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 		{"Engine.AutoCreateStreams", cfg.Engine.AutoCreateStreams, true},
 		{"Engine.AutoCreateStreamsOnProduce", cfg.Engine.AutoCreateStreamsOnProduce, true},
 		{"Engine.MaxMessageBytes", cfg.Engine.MaxMessageBytes, 12345},
+		{"Engine.Retention", cfg.Engine.Retention, 9 * time.Hour},
 		{"Engine.Coordinator.EmptyGroupTTL", cfg.Engine.Coordinator.EmptyGroupTTL, 30 * time.Minute},
 		{"Engine.Coordinator.MaxRebalanceTimeout", cfg.Engine.Coordinator.MaxRebalanceTimeout, 2 * time.Minute},
 		{"Kafka.MinProduceVersion", cfg.Kafka.MinProduceVersion, int16(3)},
@@ -322,6 +325,7 @@ func TestEveryConfigFieldComesFromTheFile(t *testing.T) {
 		"Engine.AutoCreateStreams":          true,
 		"Engine.AutoCreateStreamsOnProduce": true,
 		"Engine.MaxMessageBytes":            true,
+		"Engine.Retention":                  true,
 		// The vacuum's pacing, which a deployment sets by its traffic and
 		// its disk.
 		"Engine.VacuumInterval":   true,

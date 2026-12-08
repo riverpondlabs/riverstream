@@ -52,6 +52,7 @@ engine:
   auto_create_topics: true
   auto_create_on_produce: false # 发消息时也创建不存在的 topic；非 Kafka 行为
   max_message_bytes: 1048576
+  retention: 168h                # 消息保留时长，对应 Kafka 的 log.retention.ms；-1s 表示永久保留
   coordinator:
     empty_group_ttl: 168h     # 一周后遗忘被弃用的消费者组
     max_rebalance_timeout: 5m # 客户端不能把再均衡拖得更久

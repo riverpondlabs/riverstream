@@ -86,6 +86,10 @@ type Engine struct {
 	AutoCreateOnProduce *bool `yaml:"auto_create_on_produce"`
 	// MaxMessageBytes is the largest batch of records a topic takes.
 	MaxMessageBytes *int `yaml:"max_message_bytes"`
+	// Retention is how long records are kept on a topic that sets no
+	// retention of its own, as a Go duration such as "168h". A negative
+	// one, such as "-1s", keeps them for good.
+	Retention *time.Duration `yaml:"retention"`
 	// VacuumInterval is how often the storage is looked at for a vacuum
 	// of its idle moments, as a Go duration such as "1m". The storage
 	// answers the look only when it can be vacuumed.
@@ -332,6 +336,9 @@ func (l *Loaded) Broker() (riverstream.Config, error) {
 	}
 	if f.Engine.MaxMessageBytes != nil {
 		cfg.Engine.MaxMessageBytes = *f.Engine.MaxMessageBytes
+	}
+	if f.Engine.Retention != nil {
+		cfg.Engine.Retention = *f.Engine.Retention
 	}
 	if f.Engine.VacuumInterval != nil {
 		cfg.Engine.VacuumInterval = *f.Engine.VacuumInterval
