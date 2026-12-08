@@ -55,6 +55,12 @@ type Config struct {
 	// AutoCreateStreams says whether asking for a stream that does not
 	// exist creates it. The default is false.
 	AutoCreateStreams bool
+	// AutoCreateStreamsOnProduce says whether producing to a stream that
+	// does not exist creates it, with the engine's default partitions.
+	// Kafka's broker refuses such a produce, so this is a setting of the
+	// engine's own rather than one of Kafka's, and the default is false.
+	// It asks nothing of AutoCreateStreams: each governs its own path.
+	AutoCreateStreamsOnProduce bool
 	// MaxMessageBytes is the largest batch a stream takes when the stream
 	// does not set its own limit. The default is 1048588, which is
 	// Kafka's.

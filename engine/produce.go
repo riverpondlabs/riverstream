@@ -71,7 +71,9 @@ type StreamResult struct {
 // against the stream's limit, its records against the stream's policy, its
 // timestamps against the clock. One that is not taken has its error in its
 // result. An error for a stream, such as that it does not exist, is the
-// result of each of its partitions.
+// result of each of its partitions. A stream that is not there is made
+// before that, with the engine's default partitions, when the engine is set
+// to create streams on produce.
 func (e *Engine) Produce(ctx context.Context, req ProduceRequest) []StreamResult {
 	// A produce in flight is traffic, which a vacuum waits out.
 	e.lastAppend.Store(time.Now().UnixNano())
@@ -87,6 +89,17 @@ func (e *Engine) Produce(ctx context.Context, req ProduceRequest) []StreamResult
 func (e *Engine) produceStream(ctx context.Context, s ProduceStream, now time.Time) StreamResult {
 	result := StreamResult{Name: s.Name, Partitions: make([]PartitionResult, len(s.Partitions))}
 	settings, err := e.settingsOf(ctx, s.Name)
+	if stderrors.Is(err, errors.UnknownStream) && e.cfg.AutoCreateStreamsOnProduce && canCreateOnDemand(s.Name) {
+		// A stream nobody made is made here, as a request for metadata
+		// makes it: with the engine's default partitions. Two produces
+		// of the same new stream race, and the one that loses makes
+		// nothing of it.
+		if _, cerr := e.CreateStream(ctx, CreateStreamRequest{Name: s.Name}); cerr != nil && !stderrors.Is(cerr, errors.StreamExists) {
+			err = cerr
+		} else {
+			settings, err = e.settingsOf(ctx, s.Name)
+		}
+	}
 	if err != nil {
 		for i := range result.Partitions {
 			result.Partitions[i] = failedPartition(err)

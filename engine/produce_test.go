@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	stderrors "errors"
 	"hash/crc32"
+	"sync"
 	"testing"
 	"time"
 
@@ -223,4 +224,100 @@ func TestProduceToAStreamThatIsNotThere(t *testing.T) {
 	if p := results[1].Partitions[0]; !stderrors.Is(p.Err, errors.UnknownPartition) {
 		t.Errorf("a missing partition: err = %v, want UnknownPartition", p.Err)
 	}
+}
+
+func TestProduceMakesAStreamOnDemand(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("OnDemand", func(t *testing.T) {
+		e, _ := newEngine(t, Config{AutoCreateStreamsOnProduce: true, DefaultPartitions: 2})
+		results := e.Produce(ctx, ProduceRequest{Streams: []ProduceStream{
+			{Name: "clicks", Partitions: []ProducePartition{{Batches: []*record.Batch{one("a", "1")}}, {Partition: 4, Batches: []*record.Batch{one("b", "2")}}}},
+		}})
+		if p := results[0].Partitions[0]; p.Err != nil || p.BaseOffset != 0 {
+			t.Errorf("the first partition = %+v, want the batch appended at 0", p)
+		}
+		// The stream it made has the default partitions, and a partition
+		// past them is missing on it, as on any other.
+		if p := results[0].Partitions[1]; !stderrors.Is(p.Err, errors.UnknownPartition) {
+			t.Errorf("a partition the new stream does not have: err = %v, want UnknownPartition", p.Err)
+		}
+		stream, err := e.GetStream(ctx, "clicks")
+		if err != nil || stream.Partitions != 2 {
+			t.Errorf("clicks = %+v, %v; want the default partitions", stream, err)
+		}
+		if records, _ := read(ctx, t, e, "clicks", 0, 0); !equalStrings(values(records), []string{"1"}) {
+			t.Errorf("partition 0 holds %v", values(records))
+		}
+	})
+
+	t.Run("AskingNothingOfTheMetadataSetting", func(t *testing.T) {
+		// Each setting governs its own path: the produce path makes
+		// streams although the metadata path is set to leave them
+		// unmade, and the metadata path keeps to itself.
+		e, _ := newEngine(t, Config{AutoCreateStreamsOnProduce: true})
+		produce(ctx, t, e, "clicks", 0, one("a", "1"))
+		streams, err := e.EnsureStreams(ctx, []string{"orders"})
+		if err != nil || len(streams) != 0 {
+			t.Errorf("EnsureStreams = %+v, %v, want nothing", streams, err)
+		}
+		if _, err := e.GetStream(ctx, "orders"); !stderrors.Is(err, errors.UnknownStream) {
+			t.Error("the metadata path made a stream although its setting is off")
+		}
+	})
+
+	t.Run("Off", func(t *testing.T) {
+		e, _ := newEngine(t, Config{AutoCreateStreams: true})
+		p := e.Produce(ctx, ProduceRequest{Streams: []ProduceStream{{Name: "clicks", Partitions: []ProducePartition{{Batches: []*record.Batch{one("a", "1")}}}}}})[0].Partitions[0]
+		if !stderrors.Is(p.Err, errors.UnknownStream) {
+			t.Errorf("err = %v, want UnknownStream", p.Err)
+		}
+		if _, err := e.GetStream(ctx, "clicks"); !stderrors.Is(err, errors.UnknownStream) {
+			t.Error("a stream was made although the engine is not set to make them on produce")
+		}
+	})
+
+	t.Run("NamesAStreamCannotHave", func(t *testing.T) {
+		e, _ := newEngine(t, Config{AutoCreateStreamsOnProduce: true})
+		for _, name := range []string{"__consumer_offsets", "not a name"} {
+			p := e.Produce(ctx, ProduceRequest{Streams: []ProduceStream{{Name: name, Partitions: []ProducePartition{{Batches: []*record.Batch{one("a", "1")}}}}}})[0].Partitions[0]
+			if !stderrors.Is(p.Err, errors.UnknownStream) {
+				t.Errorf("%q: err = %v, want UnknownStream", name, p.Err)
+			}
+			if _, err := e.GetStream(ctx, name); !stderrors.Is(err, errors.UnknownStream) {
+				t.Errorf("%q was made on demand", name)
+			}
+		}
+	})
+
+	t.Run("ProducersOfTheSameNewStream", func(t *testing.T) {
+		// Every producer that races to make the stream gets its batch in,
+		// and the one that loses the race to make it makes nothing of it.
+		e, _ := newEngine(t, Config{AutoCreateStreamsOnProduce: true, DefaultPartitions: 2})
+		const producers = 8
+		var wg sync.WaitGroup
+		failed := make([]error, producers)
+		for i := range producers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				p := e.Produce(ctx, ProduceRequest{Streams: []ProduceStream{{Name: "clicks", Partitions: []ProducePartition{{Partition: int32(i % 2), Batches: []*record.Batch{one("a", "1")}}}}}})[0].Partitions[0]
+				failed[i] = p.Err
+			}()
+		}
+		wg.Wait()
+		for i, err := range failed {
+			if err != nil {
+				t.Errorf("producer %d: %v", i, err)
+			}
+		}
+		var records int64
+		for _, partition := range []int32{0, 1} {
+			_, end := watermarks(ctx, t, e, "clicks", partition)
+			records += end
+		}
+		if records != producers {
+			t.Errorf("the partitions hold %d records, want %d", records, producers)
+		}
+	})
 }
