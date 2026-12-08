@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/engine"
@@ -162,7 +163,7 @@ func (s *Server) describeConfigs(r *request, q *kmsg.DescribeConfigsRequest) (*k
 			}
 			// Every config a topic can have is described, with what the
 			// stream sets over the default for it.
-			for _, def := range topicConfigs {
+			for _, def := range s.topicConfigs() {
 				if !wantedConfig(res.ConfigNames, def.name) {
 					continue
 				}
@@ -182,7 +183,7 @@ func (s *Server) describeConfigs(r *request, q *kmsg.DescribeConfigsRequest) (*k
 			}
 			// And so is any other entry the stream has.
 			for _, name := range slices.Sorted(maps.Keys(config)) {
-				if topicConfigs.has(name) || !wantedConfig(res.ConfigNames, name) {
+				if s.topicConfigs().has(name) || !wantedConfig(res.ConfigNames, name) {
 					continue
 				}
 				value := config[name]
@@ -264,7 +265,7 @@ func (s *Server) alterStreamConfig(ctx context.Context, name string, changes []k
 	}
 	after := maps.Clone(config)
 	for _, c := range changes {
-		if !topicConfigs.has(c.Name) {
+		if !s.topicConfigs().has(c.Name) {
 			return nil, errInvalidConfig, fmt.Sprintf("unknown topic config name: %s", c.Name)
 		}
 		switch c.Op {
@@ -279,7 +280,7 @@ func (s *Server) alterStreamConfig(ctx context.Context, name string, changes []k
 			}
 			delete(after, c.Name)
 		case kmsg.IncrementalAlterConfigOpAppend, kmsg.IncrementalAlterConfigOpSubtract:
-			if !topicConfigs.isList(c.Name) {
+			if !s.topicConfigs().isList(c.Name) {
 				return nil, errInvalidConfig, fmt.Sprintf("config %s is not a list, and cannot be added to or taken from", c.Name)
 			}
 			if c.Value == nil {
@@ -371,8 +372,9 @@ const (
 	docRetentionMS   = "This config sets the retention period for a topic's data, in milliseconds."
 )
 
-// topicConfigs are the configs a topic has, with Kafka's defaults and types.
-var topicConfigs = configDefs{
+// topicConfigDefs are the configs a topic has, with Kafka's types and the
+// defaults she does not lend the broker a say in.
+var topicConfigDefs = configDefs{
 	{name: engine.ConfigCleanupPolicy, kind: kmsg.ConfigTypeList, def: "delete", doc: docCleanupPolicy},
 	{name: "compression.type", kind: kmsg.ConfigTypeString, def: "producer", doc: "Specify the final compression type for a given topic."},
 	{name: "delete.retention.ms", kind: kmsg.ConfigTypeLong, def: "86400000", doc: "The amount of time to retain delete tombstone markers for log compacted topics."},
@@ -409,6 +411,32 @@ var topicConfigs = configDefs{
 // configDefs is a table of configs.
 type configDefs []configDef
 
+// topicConfigs are the configs a topic has, with their defaults. Two of the
+// defaults are the engine's own, which a stream that says nothing of its own
+// keeps: Kafka has the broker's log.retention.ms and message.max.bytes stand
+// under the topic's retention.ms and max.message.bytes.
+func (s *Server) topicConfigs() configDefs {
+	defs := slices.Clone(topicConfigDefs)
+	for i, d := range defs {
+		switch d.name {
+		case engine.ConfigRetentionMS:
+			defs[i].def = msOf(s.engine.Retention())
+		case engine.ConfigMaxMessageBytes:
+			defs[i].def = strconv.Itoa(s.engine.MaxMessageBytes())
+		}
+	}
+	return defs
+}
+
+// msOf is a duration as the milliseconds a config carries it in, with -1 for
+// a negative one, which is how a config keeps records for good.
+func msOf(d time.Duration) string {
+	if d < 0 {
+		return "-1"
+	}
+	return strconv.FormatInt(d.Milliseconds(), 10)
+}
+
 func (defs configDefs) has(name string) bool {
 	return slices.ContainsFunc(defs, func(d configDef) bool { return d.name == name })
 }
@@ -427,7 +455,7 @@ func (s *Server) brokerConfigs() configDefs {
 		{name: "auto.create.topics.enable", kind: kmsg.ConfigTypeBoolean, def: strconv.FormatBool(s.engine.AutoCreateStreams()), doc: "Enable auto creation of topic on the server."},
 		{name: "message.max.bytes", kind: kmsg.ConfigTypeInt, def: strconv.FormatInt(int64(s.engine.MaxMessageBytes()), 10), doc: "The largest record batch size allowed by Kafka."},
 		{name: "log.message.timestamp.type", kind: kmsg.ConfigTypeString, def: "CreateTime", doc: "Define whether the timestamp in the message is message create time or log append time."},
-		{name: "log.retention.ms", kind: kmsg.ConfigTypeLong, def: "604800000", doc: docRetentionMS},
+		{name: "log.retention.ms", kind: kmsg.ConfigTypeLong, def: msOf(s.engine.Retention()), doc: docRetentionMS},
 		{name: "log.retention.bytes", kind: kmsg.ConfigTypeLong, def: "-1", doc: "The maximum size of the log before deleting old segments."},
 		{name: "compression.type", kind: kmsg.ConfigTypeString, def: "producer", doc: "Specify the final compression type for a given topic."},
 		{name: "process.roles", kind: kmsg.ConfigTypeString, def: "broker,controller", doc: "The roles this broker plays in the cluster."},

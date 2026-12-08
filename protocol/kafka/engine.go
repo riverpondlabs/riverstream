@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"context"
+	"time"
 
 	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/engine"
@@ -38,6 +39,7 @@ type streamAPI interface {
 	DefaultPartitions() int32
 	AutoCreateStreams() bool
 	MaxMessageBytes() int
+	Retention() time.Duration
 }
 
 type adminAPI interface {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/riverpondlabs/riverstream/engine"
 	"github.com/riverpondlabs/riverstream/internal/kafkaclient"
@@ -220,5 +221,32 @@ func TestTopicConfigs(t *testing.T) {
 	}
 	if resp := ask[*kmsg.DescribeConfigsResponse](ctx, t, c, &kmsg.DescribeConfigsRequest{Resources: []kmsg.DescribeConfigsRequestResource{{ResourceType: topic, ResourceName: "missing"}}}); resp.Resources[0].ErrorCode != 3 {
 		t.Errorf("a topic that is not there: error %d, want 3", resp.Resources[0].ErrorCode)
+	}
+}
+
+// The engine's own retention stands under the topic's retention.ms and the
+// broker's log.retention.ms, and a negative one, which keeps records for
+// good, is said as Kafka says it: -1.
+func TestConfigsDescribeTheEngineRetention(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		retention time.Duration
+		want      string
+	}{
+		{time.Hour, "3600000"},
+		{-time.Second, "-1"},
+	} {
+		b := startBroker(t, nil, func(cfg *engine.Config) { cfg.Retention = tc.retention })
+		c := dial(t, b)
+		createTopic(ctx, t, c, "orders", 1)
+
+		retention := configsOf(ctx, t, c, 4, kmsg.ConfigResourceTypeTopic, "orders")["retention.ms"]
+		if retention.Value == nil || *retention.Value != tc.want || retention.Source != kmsg.ConfigSourceDefaultConfig {
+			t.Errorf("retention of %s: retention.ms is %+v, want the default %s", tc.retention, retention, tc.want)
+		}
+		log := configsOf(ctx, t, c, 4, kmsg.ConfigResourceTypeBroker, "1")["log.retention.ms"]
+		if log.Value == nil || *log.Value != tc.want {
+			t.Errorf("retention of %s: log.retention.ms is %v, want %s", tc.retention, log.Value, tc.want)
+		}
 	}
 }
