@@ -3,7 +3,7 @@
 [English](README.md) · [简体中文](README_ZH.md)
 
 Riverstream 是一个以 SQLite 为存储、兼容 Kafka 协议的消息代理，为测试和本地数据湖
-sidecar 而设计：一个静态二进制、一个存储文件，直接复用应用已有的 Kafka 客户端。
+sidecar 而设计：一个静态二进制、嵌入式 SQLite 存储，直接复用应用已有的 Kafka 客户端。
 
 ```sh
 go run ./cmd/riverstream serve                 # 监听 127.0.0.1:9092，数据存入 riverstream.db
@@ -20,8 +20,12 @@ kcat -b 127.0.0.1:9092 -C -t orders -o earliest
 
 ## 为什么是这个形态
 
-- **一个二进制、一个文件。** 不需要 JVM、集群或 ZooKeeper。`sqlite:PATH` 就是完整
-  部署；`memory://` 则是一个不保留任何数据的代理。
+- **一个二进制、嵌入式 SQLite。** 不需要 JVM、集群或 ZooKeeper。`sqlite:PATH`
+  将元数据存入 `PATH`，每个 topic 的日志独立存放在 `PATH.streams/<uuid>.db`（删除
+  topic 时直接删文件、立刻归还磁盘空间；备份时需停机后同时拷贝 `PATH` 与
+  `PATH.streams/`）；`memory://` 则是一个不保留任何数据的代理。URL 选项支持
+  `busy_timeout`、`synchronous`、`max_open_conns`、`max_open_streams`（默认 `128`）
+  和 `stream_idle_timeout`（默认 `5m`）。
 - **线协议兼容，而不是模拟。** 以 Kafka 3.9 broker 的版本应答 Kafka 协议，并且
   向下兼容到 Kafka 0.8 至 0.10.2 的 message set 老格式，支持真实的消费者组再均
   衡、幂等生产者，以及基于 TLS 的 SASL。详见
@@ -132,11 +136,12 @@ log:
 | `/metrics` | Prometheus 格式：连接数、请求数、按 API 统计的字节数            |
 | `/vacuum`  | POST：立即重写存储，返回归还的字节数                          |
 
-`POST /vacuum` 不管代理忙不忙都会执行，重写期间的写入会在它后面排队；代理自己
-的 vacuum 则等空闲时机——一分钟没有写入、且有 64 MiB 可回收空间，两者分别由
-`engine.vacuum_idle` 和 `engine.vacuum_min_reclaim` 设置（`vacuum_idle` 设为
-`-1s` 可关闭自动 vacuum）。被删除的记录不会让存储文件变小，只会把空间留给后续
-写入复用；真正把空间还给磁盘的是 vacuum。
+`POST /vacuum` 不管代理忙不忙都会执行，逐个重写有可回收空间的文件，重写期间只
+阻塞该 topic 自身的写入；代理自己的 vacuum 则等空闲时机——一分钟没有写入，并重
+写每个可回收空间大于 64 MiB 的文件，两者分别由 `engine.vacuum_idle` 和
+`engine.vacuum_min_reclaim` 设置（`vacuum_idle` 设为 `-1s` 可关闭自动 vacuum）。
+被截断的记录不会让该 topic 的文件变小，需由 vacuum 归还空间；而删除整个 topic
+会直接删文件、立刻释放空间。
 
 ### Docker
 

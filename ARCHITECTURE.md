@@ -122,15 +122,25 @@ keys of the partition, which is what the answer needs, and not its values;
 the window is `compactReadBytes`, a variable so a test can shrink it and
 exercise the seams.
 
+**A stream's log is a file of its own.** The catalog database (`PATH`) holds
+what is small and broker-wide — streams, their configuration, consumer groups
+and committed offsets, producer IDs, users and settings — while each stream's
+log lives in `PATH.streams/<stream-uuid>.db`, created on first use. Deleting a
+stream removes its catalog row and unlinks its file, giving the disk space back
+immediately without holding other streams' writes. Open stream files are kept
+in an LRU pool (`max_open_streams`, `stream_idle_timeout`), and wide reads
+open idle files only for the call.
+
 **What deletion leaves, a vacuum gives back in the broker's idle moments.**
-Deleting records frees pages of the storage's file for reuse, and the file
-stays as large as it grew to hold them. A backend that can give the room
-back implements `VacuumStore`, and the engine vacuums it once it has gone
-long enough without a produce and the room is worth the rewrite, on its own
-ticker and counted beside the maintenance loop's work; the operations
-endpoint's one command, `POST /vacuum`, runs one however busy the broker is,
-which appends wait out behind the one writer. A rewrite holds no
-transaction: it runs on the write connection as a checkpoint does.
+Deleting records within a stream frees pages of its file for reuse, and the
+file stays as large as it grew to hold them. A backend that can give the room
+back implements `VacuumStore`, and the engine vacuums each file that holds
+enough reclaimable room once the broker has gone long enough without a produce,
+on its own ticker and counted beside the maintenance loop's work; the
+operations endpoint's one command, `POST /vacuum`, runs on every file with
+reclaimable room however busy the broker is. While one stream's file is
+rewritten, appends to other streams do not wait. A rewrite holds no
+transaction: it runs on the file's write connection as a checkpoint does.
 
 **The coordinator settles on read, and is woken on time.** Each group's
 state is kept in memory and written whole to the backend with a version

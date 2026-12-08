@@ -9,6 +9,7 @@
 *.db
 *.db-wal
 *.db-shm
+*.db.streams/
 *.sqlite
 *.sqlite3
 

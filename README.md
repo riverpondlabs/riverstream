@@ -3,7 +3,7 @@
 [English](README.md) · [简体中文](README_ZH.md)
 
 Riverstream is a SQLite-backed, Kafka-compatible message broker built for
-tests and local data-lake sidecars: one static binary, one file of storage,
+tests and local data-lake sidecars: one static binary, embedded SQLite storage,
 and the Kafka clients an application already uses.
 
 ```sh
@@ -21,8 +21,13 @@ kcat -b 127.0.0.1:9092 -C -t orders -o earliest
 
 ## Why it is shaped this way
 
-- **One binary, one file.** No JVM, no cluster, no ZooKeeper. `sqlite:PATH`
-  is the whole deployment; `memory://` is a broker that keeps nothing.
+- **One binary, embedded SQLite.** No JVM, no cluster, no ZooKeeper.
+  `sqlite:PATH` keeps the catalog in `PATH` and each topic's log in
+  `PATH.streams/<uuid>.db` (so deleting a topic unlinks its file and returns
+  disk space immediately; back up by stopping the broker and copying both);
+  `memory://` is a broker that keeps nothing. URL options include
+  `busy_timeout`, `synchronous`, `max_open_conns`, `max_open_streams` (default
+  `128`) and `stream_idle_timeout` (default `5m`).
 - **Wire-compatible, not a mock.** The Kafka protocol is answered at the
   versions a Kafka 3.9 broker answers, and older ones besides — down to the
   message sets of Kafka 0.8 to 0.10.2 — with real consumer-group rebalancing,
@@ -143,13 +148,14 @@ With `admin.addr` set, the broker serves:
 | `/metrics` | Prometheus: connections, requests and bytes by API           |
 | `/vacuum`  | POST: rewrite the storage now, answered with the bytes given back |
 
-`POST /vacuum` runs however busy the broker is, and appends wait behind it
-for as long as the rewrite takes; the vacuum the broker runs on its own
-waits for an idle moment instead — a minute without a produce, and 64 MiB of
-reclaimable room, both set by `engine.vacuum_idle` and
+`POST /vacuum` runs however busy the broker is, rewriting every file with
+reclaimable room; appends to a stream wait only while its own file is being
+rewritten. The vacuum the broker runs on its own waits for an idle moment
+instead — a minute without a produce — and rewrites each file that has more
+than 64 MiB of reclaimable room, both set by `engine.vacuum_idle` and
 `engine.vacuum_min_reclaim` (a `vacuum_idle` of `-1s` turns the automatic
-vacuum off). Deleted records leave the storage's file as large as it grew
-to hold them, and it is a vacuum that gives the room back.
+vacuum off). Truncated records leave a stream's file as large as it grew to
+hold them until a vacuum runs; deleting a topic removes its file immediately.
 
 ### Docker
 
