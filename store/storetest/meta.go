@@ -81,7 +81,7 @@ func testClose(t *testing.T, open func(*testing.T) store.Store) {
 		if _, err := v.ReclaimableBytes(ctx); !stderrors.Is(err, errors.Unavailable) {
 			t.Errorf("ReclaimableBytes after Close = %v, want an Unavailable error", err)
 		}
-		if _, err := v.Vacuum(ctx); !stderrors.Is(err, errors.Unavailable) {
+		if _, err := v.Vacuum(ctx, 0); !stderrors.Is(err, errors.Unavailable) {
 			t.Errorf("Vacuum after Close = %v, want an Unavailable error", err)
 		}
 	}

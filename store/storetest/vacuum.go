@@ -46,7 +46,7 @@ func testVacuum(t *testing.T, open func(*testing.T) store.Store) {
 		t.Fatalf("ReclaimableBytes = %d after truncating away two mebibytes", reclaimable)
 	}
 
-	reclaimed, err := v.Vacuum(ctx)
+	reclaimed, err := v.Vacuum(ctx, 0)
 	wantNoError(t, err)
 	if reclaimed != reclaimable {
 		t.Errorf("Vacuum gave back %d bytes, want the %d that were reclaimable", reclaimed, reclaimable)

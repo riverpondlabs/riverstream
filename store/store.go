@@ -74,10 +74,11 @@ type (
 		// ReclaimableBytes is how much of the backend's file is space that
 		// deleted records left, which a vacuum would give back.
 		ReclaimableBytes(ctx context.Context) (int64, error)
-		// Vacuum rewrites what the backend holds so that its file gives up
-		// the space deleted records left, and returns how many bytes that
-		// gave back. A caller may hold it up as long as a rewrite takes.
-		Vacuum(ctx context.Context) (int64, error)
+		// Vacuum rewrites every file in the backend that has more than
+		// minReclaim bytes of space deleted records left, and returns how many
+		// bytes that gave back. A caller may hold it up as long as a rewrite
+		// takes.
+		Vacuum(ctx context.Context, minReclaim int64) (int64, error)
 	}
 )
 
