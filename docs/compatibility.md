@@ -38,6 +38,23 @@ broker both speak.
 Everything else closes the connection, as Kafka does for an API it does not
 know.
 
+## Connections
+
+A connection carries one request at a time, as it does with Kafka: a request
+is read, served whole and answered before the next one on the connection is
+read. A long-polling `Fetch` is served for as long as its `max_wait_time`
+allows, and until it is answered nothing behind it on the connection is even
+read. Kafka keeps to the single in-flight request a connection for the same
+reason, that answers come back in the order the requests went, and a client
+that sends an `OffsetCommit` or a `Heartbeat` behind a `Fetch` on one
+connection waits for the fetch with either broker.
+
+Sarama does send them that way: a broker's fetches, commits and heartbeats
+share its one connection, so a commit sent behind a fetch waits out the
+fetch's `Consumer.Fetch.Max`, half a second by default. The wait is the
+client's to shorten, with a smaller maximum on a connection that carries more
+than fetches, or to avoid by giving the rest a connection of their own.
+
 ## Differences from Kafka
 
 - **One broker.** Every partition has one leader and one replica, the node
