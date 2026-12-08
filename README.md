@@ -49,6 +49,11 @@ file, the environment and the command line are applied in that order, each
 overriding the last. `riverstream.yaml` in the working directory is read when
 no file is named.
 
+Or run it with [Redpanda Console](https://github.com/redpanda-data/console)
+for a UI: `docker compose up` in this repository builds the broker and
+serves both at `127.0.0.1:9092` and `http://127.0.0.1:8080`
+([docker-compose.yml](docker-compose.yml)).
+
 ```yaml
 storage:
   url: sqlite:/var/lib/riverstream/db

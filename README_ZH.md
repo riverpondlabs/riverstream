@@ -42,6 +42,11 @@ riverstream serve [-config FILE] [-storage URL] [-addr HOST:PORT]
 所有配置也都可以写在 YAML 文件里。默认值、配置文件、环境变量、命令行按此顺序生效，
 后者覆盖前者。未指定文件时，会读取工作目录下的 `riverstream.yaml`。
 
+也可以在本仓库里 `docker compose up`，连同
+[Redpanda Console](https://github.com/redpanda-data/console) 的管理界面一起跑：
+Kafka 协议在 `127.0.0.1:9092`，界面在 `http://127.0.0.1:8080`
+（[docker-compose.yml](docker-compose.yml)）。
+
 ```yaml
 storage:
   url: sqlite:/var/lib/riverstream/db

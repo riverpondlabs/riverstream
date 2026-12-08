@@ -116,9 +116,11 @@ know.
 | kafka-go (segmentio) 0.4.51 | Against the built binary: produce through a leader `Conn` and through a `Writer`, consume by `Reader` past a partition's end into idle long polls. The `Writer` holds a message up to its `BatchTimeout` (one second by default) however fast the broker acks, and the `Reader` counts the bytes a fetch hands it, which is why an empty read must be an empty payload |
 
 Console tells security features are disabled, since there are no ACLs. Its
-live tail needs the new messages page
-(`enableNewTopicMessagesPage`): the legacy page, the default in 3.15, keeps
-new messages back until the tail is stopped, which is Console's own issue
+live tail needs the new messages page, which the environment variable
+`CONSOLE_ENABLENEWTOPICMESSAGESPAGE=true` turns on (a flag of v3.12 and
+later, which Console's YAML schema does not know: the strict file check
+refuses it there): the legacy page, the default in 3.15, keeps new messages
+back until the tail is stopped, which is Console's own issue
 [#2673](https://github.com/redpanda-data/console/issues/2673); the stream
 itself delivers each record within about two seconds.
 

@@ -1,0 +1,103 @@
+# riverstream and Redpanda Console in one file: `docker compose up`, then
+# produce and consume at 127.0.0.1:9092 and browse at http://127.0.0.1:8080.
+#
+# The broker is built from the source next to this file; to run a release
+# instead, drop the build line and name its image:
+#   image: ghcr.io/riverpondlabs/riverstream:0.3.0
+#
+# Clients on another host set RIVERSTREAM_ADVERTISED to the one they reach
+# this host by, such as RIVERSTREAM_ADVERTISED=192.168.1.10. The inline
+# config (configs.content, which needs Docker Compose 2.23 or later) is how
+# a distroless image takes a file: it has no shell to write one.
+
+name: riverstream
+
+networks:
+  riverstream:
+
+volumes:
+  riverstream-data:
+
+services:
+  riverstream:
+    build: .
+    restart: unless-stopped
+    command:
+      - serve
+      - -config
+      - /run/riverstream/riverstream.yaml
+    configs:
+      - source: riverstream-config
+        target: /run/riverstream/riverstream.yaml
+    networks:
+      - riverstream
+    ports:
+      - "${RIVERSTREAM_PORT:-9092}:9092"
+    healthcheck:
+      test: ["CMD", "riverstream", "topic", "list", "-broker", "127.0.0.1:9092"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  console:
+    image: redpandadata/console:v3.15.0
+    restart: unless-stopped
+    networks:
+      - riverstream
+    environment:
+      KAFKA_BROKERS: riverstream:29092
+      # The messages page before the new one holds new messages back until
+      # the tail is stopped: Console's own issue #2673. The flag came in
+      # v3.12 and is not in Console's YAML schema: it binds as an
+      # environment variable alone.
+      CONSOLE_ENABLENEWTOPICMESSAGESPAGE: "true"
+    ports:
+      - "${CONSOLE_PORT:-8080}:8080"
+    depends_on:
+      riverstream:
+        condition: service_healthy
+
+configs:
+  riverstream-config:
+    content: |
+      storage:
+        url: sqlite:/data/riverstream.db
+      cluster_id: riverstream
+      kafka:
+        default_partitions: 3
+        # A client that asks after a topic nobody made gets it, as Kafka's
+        # auto.create.topics.enable has it; the produce path is riverstream's
+        # own extension, for clients that cannot ask (kafka-go, kaf). Both
+        # are off in the engine unless a deployment turns them on.
+        auto_create_topics: true
+        auto_create_on_produce: true
+        # A week, Kafka's own default; -1s keeps records for good.
+        retention: 168h
+      engine:
+        # A vacuum returns the room deletion freed in the storage's file,
+        # once the broker has been this long without an append and the file
+        # holds this much room to give back. A negative vacuum_idle, such
+        # as -1s, turns the vacuum off.
+        vacuum_interval: 1m
+        vacuum_idle: 1m
+        vacuum_min_reclaim: 67108864 # 64 MiB
+        coordinator:
+          # An empty group no position is kept for is forgotten after a
+          # week, as Kafka's offsets.retention.minutes has it; -1s keeps
+          # every empty group.
+          empty_group_ttl: 168h
+          # A client cannot make a rebalance wait longer than this.
+          max_rebalance_timeout: 5m
+      listeners:
+        # Clients from beyond the container: the address they reach this
+        # host by, and the port published above.
+        - name: clients
+          addr: 0.0.0.0:9092
+          advertised: ${RIVERSTREAM_ADVERTISED:-127.0.0.1}:${RIVERSTREAM_PORT:-9092}
+        # Console, inside the compose network.
+        - name: internal
+          addr: 0.0.0.0:29092
+          advertised: riverstream:29092
+      log:
+        level: info
