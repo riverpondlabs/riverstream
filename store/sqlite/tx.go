@@ -3,13 +3,13 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"errors"
+	stderrors "errors"
 )
 
 // errAbort ends a write transaction early without failing. The transaction is
 // committed, with whatever it did before, and the caller gets no error. An
 // append that turns out to be a duplicate is what uses it.
-var errAbort = errors.New("sqlite: abort the transaction")
+var errAbort = stderrors.New("sqlite: abort the transaction")
 
 // write runs fn in a write transaction and returns what fn returns. The
 // transaction is committed when fn returns nil or errAbort, and rolled back
@@ -19,22 +19,22 @@ var errAbort = errors.New("sqlite: abort the transaction")
 // process queue up, and the transaction takes the database's write lock as it
 // begins, before its first statement, so that it never fails halfway through
 // for a lock it could have taken at the start.
-func write[T any](ctx context.Context, b *Backend, fn func(tx *sql.Tx) (T, error)) (T, error) {
+func write[T any](ctx context.Context, d *database, fn func(tx *sql.Tx) (T, error)) (T, error) {
 	var zero T
-	if err := b.closedErr(); err != nil {
+	if err := d.closedErr(); err != nil {
 		return zero, err
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := b.closedErr(); err != nil {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.closedErr(); err != nil {
 		return zero, err
 	}
-	tx, err := b.writes.BeginTx(ctx, nil)
+	tx, err := d.writes.BeginTx(ctx, nil)
 	if err != nil {
 		return zero, wrap(err)
 	}
 	result, err := fn(tx)
-	if err != nil && !errors.Is(err, errAbort) {
+	if err != nil && !stderrors.Is(err, errAbort) {
 		_ = tx.Rollback()
 		return zero, err
 	}
@@ -46,27 +46,27 @@ func write[T any](ctx context.Context, b *Backend, fn func(tx *sql.Tx) (T, error
 }
 
 // update runs fn, which returns nothing, in a write transaction.
-func update(ctx context.Context, b *Backend, fn func(tx *sql.Tx) error) error {
-	_, err := write(ctx, b, func(tx *sql.Tx) (struct{}, error) { return struct{}{}, fn(tx) })
+func update(ctx context.Context, d *database, fn func(tx *sql.Tx) error) error {
+	_, err := write(ctx, d, func(tx *sql.Tx) (struct{}, error) { return struct{}{}, fn(tx) })
 	return err
 }
 
 // read runs fn in a read transaction and returns what fn returns. The
 // transaction sees the database as it was when it began, and takes no lock
 // that a writer needs.
-func read[T any](ctx context.Context, b *Backend, fn func(tx *sql.Tx) (T, error)) (T, error) {
+func read[T any](ctx context.Context, d *database, fn func(tx *sql.Tx) (T, error)) (T, error) {
 	var zero T
-	if err := b.closedErr(); err != nil {
+	if err := d.closedErr(); err != nil {
 		return zero, err
 	}
-	if b.memory {
+	if d.memory {
 		// A memory database has the one connection, which the writer
 		// is about to use or has just used. The mutex hands it over
 		// rather than letting readers take it from a waiting writer.
-		b.mu.Lock()
-		defer b.mu.Unlock()
+		d.mu.Lock()
+		defer d.mu.Unlock()
 	}
-	tx, err := b.reads.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := d.reads.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return zero, wrap(err)
 	}
@@ -83,8 +83,8 @@ func read[T any](ctx context.Context, b *Backend, fn func(tx *sql.Tx) (T, error)
 }
 
 // query runs fn, which returns nothing, in a read transaction.
-func query(ctx context.Context, b *Backend, fn func(tx *sql.Tx) error) error {
-	_, err := read(ctx, b, func(tx *sql.Tx) (struct{}, error) { return struct{}{}, fn(tx) })
+func query(ctx context.Context, d *database, fn func(tx *sql.Tx) error) error {
+	_, err := read(ctx, d, func(tx *sql.Tx) (struct{}, error) { return struct{}{}, fn(tx) })
 	return err
 }
 

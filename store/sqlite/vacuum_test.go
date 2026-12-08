@@ -36,7 +36,8 @@ func TestVacuumGivesTheFileItsSpaceBack(t *testing.T) {
 		t.Fatal("the SQLite backend cannot vacuum")
 	}
 
-	if _, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1}); err != nil {
+	st, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1})
+	if err != nil {
 		t.Fatalf("CreateStream: %v", err)
 	}
 	ref := domain.PartitionRef{Stream: "orders", Partition: 0}
@@ -53,8 +54,15 @@ func TestVacuumGivesTheFileItsSpaceBack(t *testing.T) {
 	// What was removed is room the file holds for reuse, and the file is
 	// folded down to what it holds before it is measured, so that the
 	// comparison is of the file and not of where its pages happen to be.
-	_, _ = s.(*Backend).writes.Exec(`pragma wal_checkpoint(truncate)`)
-	before, err := os.Stat(path)
+	b := s.(*Backend)
+	db, done, err := b.log(ctx, ref, true)
+	if err != nil {
+		t.Fatalf("log: %v", err)
+	}
+	_, _ = db.writes.Exec(`pragma wal_checkpoint(truncate)`)
+	done()
+	streamPath := b.logs.file(st.ID)
+	before, err := os.Stat(streamPath)
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -66,7 +74,7 @@ func TestVacuumGivesTheFileItsSpaceBack(t *testing.T) {
 		t.Fatalf("ReclaimableBytes = %d after truncating away two mebibytes", reclaimable)
 	}
 
-	reclaimed, err := v.Vacuum(ctx)
+	reclaimed, err := v.Vacuum(ctx, 0)
 	if err != nil {
 		t.Fatalf("Vacuum: %v", err)
 	}
@@ -76,7 +84,7 @@ func TestVacuumGivesTheFileItsSpaceBack(t *testing.T) {
 	if left, err := v.ReclaimableBytes(ctx); err != nil || left != 0 {
 		t.Errorf("ReclaimableBytes after a vacuum = %d, %v; want nothing", left, err)
 	}
-	after, err := os.Stat(path)
+	after, err := os.Stat(streamPath)
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -111,7 +119,7 @@ func TestVacuumOfAMemoryDatabaseGivesTheRoomBack(t *testing.T) {
 	if _, err := s.Truncate(ctx, ref, 31); err != nil {
 		t.Fatalf("Truncate: %v", err)
 	}
-	reclaimed, err := v.Vacuum(ctx)
+	reclaimed, err := v.Vacuum(ctx, 0)
 	if err != nil {
 		t.Fatalf("Vacuum: %v", err)
 	}

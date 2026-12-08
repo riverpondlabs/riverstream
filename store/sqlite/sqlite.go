@@ -1,46 +1,55 @@
-// Package sqlite is the storage backend that keeps a log in a SQLite
-// database.
+// Package sqlite is the storage backend that keeps logs in SQLite databases.
 //
 // The broker picks it with a URL:
 //
 //	sqlite:data/riverstream.db                    a file, relative to the working directory
 //	sqlite:///var/lib/riverstream/riverstream.db  a file, by absolute path
 //	sqlite:D:/data/riverstream.db                 a file, by absolute path on Windows
-//	sqlite::memory:                               a database that lives only in this process
+//	sqlite::memory:                               a storage that lives only in this process
 //
 // The URL's query carries options. An option the backend does not know is an
 // error, so that a typo is found at start rather than ignored:
 //
-//	busy_timeout    5s      how long a write waits for another process's lock
-//	synchronous     normal  how surely a commit survives: off, normal or full
-//	max_open_conns  8       how many connections serve reads at once
+//	busy_timeout         5s      how long a write waits for another process's lock
+//	synchronous          normal  how surely a commit survives: off, normal or full
+//	max_open_conns       8       how many connections serve one database's reads at once
+//	max_open_streams     128     how many streams' files are open at once
+//	stream_idle_timeout  5m      how long a stream's file stays open without being used
 //
-// The database runs in WAL mode, so that readers never wait for the writer.
-// A file has a connection of its own for writes, so that a writer never
-// waits behind the readers for one; there is one writer at a time, which
-// takes the database's write lock as its transaction begins, before its first
+// The file the URL names is the catalog: which streams there are, the consumer
+// groups and the positions they committed, the users and the settings. A
+// stream's log is a file of its own, beside the catalog in a directory named
+// after it (riverstream.db.streams), made the first time the stream is used.
+// Deleting a stream is removing its file, which gives its room back at once,
+// and what is done to one stream's log holds up no other. A storage that is
+// only in memory keeps a memory database for the catalog and one for each
+// stream.
+//
+// Every database runs in WAL mode, so that readers never wait for the writer.
+// A file has a connection of its own for writes, so that a writer never waits
+// behind the readers for one; there is one writer at a time, which takes the
+// database's write lock as its transaction begins, before its first
 // statement. A memory database lives in a single connection, which readers
 // and the writer take turns on.
 //
-// The schema is created by migrations, each one a file in migrations/. A
-// database written by a later version of riverstream, with migrations this
-// one does not have, is refused rather than damaged.
+// The catalog's schema is created by migrations, each one a file in
+// migrations/, and a stream's file by those in logmigrations/. A database
+// written by a later version of riverstream, with migrations this one does
+// not have, is refused rather than damaged. One written by a version that
+// kept every log in the catalog's own file is refused unless it holds no
+// stream: this version does not move logs into their files.
 package sqlite
 
 import (
 	"context"
-	"database/sql"
 	stderrors "errors"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
-
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
 
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
@@ -51,9 +60,23 @@ const Scheme = "sqlite"
 
 // Options and their defaults.
 const (
-	defaultBusyTimeout  = 5 * time.Second
-	defaultMaxOpenConns = 8
+	defaultBusyTimeout       = 5 * time.Second
+	defaultMaxOpenConns      = 8
+	defaultMaxOpenStreams    = 128
+	defaultStreamIdleTimeout = 5 * time.Minute
+
+	// streamCacheKiB is the page cache a connection to a stream's file
+	// keeps. A stream's file is one of many: at SQLite's own two mebibytes a
+	// connection, the streams that are open would hold more than a small
+	// broker has to give. What a read walks is a few pages of batch heads,
+	// and the records themselves are read past the cache, so a small one
+	// costs little.
+	streamCacheKiB = 512
 )
+
+// streamsSuffix ends the name of the directory the streams' files are in,
+// which is beside the catalog and named after it.
+const streamsSuffix = ".streams"
 
 var synchronousLevels = []string{"off", "normal", "full"}
 
@@ -62,29 +85,41 @@ const memory = ":memory:"
 
 // Factory opens the backend, as store.Registry wants.
 func Factory(ctx context.Context, opt store.Options) (store.Store, error) {
-	options, path, err := parseOptions(opt.URL)
+	parsed, path, err := parseOptions(opt.URL)
 	if err != nil {
 		return nil, err
 	}
-	return open(ctx, path, options)
+	return open(ctx, path, parsed)
 }
 
-// Open opens the database at path, a file or ":memory:", with the default
+// Open opens the storage at path, a file or ":memory:", with the default
 // options.
 func Open(ctx context.Context, path string) (store.Store, error) {
 	return open(ctx, path, defaultOptions())
 }
 
-// options are what a database is opened with.
+// options are what a storage is opened with.
 type options struct {
-	busyTimeout  time.Duration
-	synchronous  string
-	maxOpenConns int
+	busyTimeout       time.Duration
+	synchronous       string
+	maxOpenConns      int
+	maxOpenStreams    int
+	streamIdleTimeout time.Duration
 }
 
 func defaultOptions() options {
-	return options{busyTimeout: defaultBusyTimeout, synchronous: "normal", maxOpenConns: defaultMaxOpenConns}
+	return options{
+		busyTimeout:       defaultBusyTimeout,
+		synchronous:       "normal",
+		maxOpenConns:      defaultMaxOpenConns,
+		maxOpenStreams:    defaultMaxOpenStreams,
+		streamIdleTimeout: defaultStreamIdleTimeout,
+	}
 }
+
+// optionNames are the options a URL may carry, for the error that says one is
+// not known.
+var optionNames = []string{"busy_timeout", "synchronous", "max_open_conns", "max_open_streams", "stream_idle_timeout"}
 
 // parseOptions reads the path and the options from a URL.
 func parseOptions(u *url.URL) (options, string, error) {
@@ -124,17 +159,24 @@ func parseOptions(u *url.URL) (options, string, error) {
 				err = errors.New(errors.InvalidArgument, "it is %d, and must be at least 1", n)
 			}
 			opt.maxOpenConns = n
+		case "max_open_streams":
+			var n int
+			n, err = strconv.Atoi(values[0])
+			if err == nil && n < 1 {
+				err = errors.New(errors.InvalidArgument, "it is %d, and must be at least 1", n)
+			}
+			opt.maxOpenStreams = n
+		case "stream_idle_timeout":
+			opt.streamIdleTimeout, err = time.ParseDuration(values[0])
+			if err == nil && opt.streamIdleTimeout < 0 {
+				err = errors.New(errors.InvalidArgument, "it is %s, and must not be negative; zero keeps every stream's file open", values[0])
+			}
 		default:
-			err = errors.New(errors.InvalidArgument, "it is not an option; the options are busy_timeout, synchronous and max_open_conns")
+			err = errors.New(errors.InvalidArgument, "it is not an option; the options are %s", strings.Join(optionNames, ", "))
 		}
 		if err != nil {
 			return opt, "", errors.Wrapf(err, errors.InvalidArgument, "SQLite option %q", key)
 		}
-	}
-	if path == memory {
-		// A memory database belongs to one connection. A second
-		// connection would see an empty database of its own.
-		opt.maxOpenConns = 1
 	}
 	return opt, path, nil
 }
@@ -161,99 +203,58 @@ func isLetter(c byte) bool {
 
 // Backend is the SQLite store. It is safe for concurrent use.
 type Backend struct {
-	// reads serves read transactions.
-	reads *sql.DB
-	// writes serves write transactions, one at a time.
-	writes *sql.DB
-	// mu lets one writer at a time into the database from this process. A
-	// memory database, whose readers share the writer's connection, takes
-	// it for reads too.
-	mu     sync.Mutex
+	// catalog is the database the URL names: which streams there are, the
+	// groups and the positions they committed, the users and the settings.
+	catalog *database
+	// logs are the streams' files, the ones open at the moment.
+	logs *logPool
+	opt  options
+	// dir is the absolute path of the directory the catalog is in, which
+	// Location tells of with the room left on its volume.
+	dir string
+	// memory says the storage is only in this process.
 	memory bool
-	// dir is the absolute path of the directory the database file is in,
-	// which Location tells of with the room left on its volume.
-	dir    string
 	closed atomic.Bool
 }
 
-// open opens the database at path and brings its schema up to date. A
+// open opens the storage at path and brings its schema up to date. A
 // relative path is under the working directory as it is now, and the
 // database is named by its absolute path from here on: SQLite takes a file
 // URI with no authority behind its slash, and the directory the database is
 // in is told of as absolute.
 func open(ctx context.Context, path string, opt options) (*Backend, error) {
-	isMemory := path == memory
-	if !isMemory {
+	streams := ""
+	if path != memory {
 		if abs, err := filepath.Abs(path); err == nil {
 			path = abs
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return nil, errors.Wrapf(err, errors.Unavailable, "create the directory of %s", path)
 		}
+		streams = path + streamsSuffix
+		if err := os.MkdirAll(streams, 0o755); err != nil {
+			return nil, errors.Wrapf(err, errors.Unavailable, "create the directory of the streams' files %s", streams)
+		}
 	}
-	dsn := dsn(path, opt)
-	writes, err := openPool(dsn, 1)
+	catalog, err := openDatabase(path, opt, 0)
 	if err != nil {
 		return nil, errors.Wrapf(err, errors.Unavailable, "open %s", path)
 	}
-	b := &Backend{writes: writes, reads: writes, memory: isMemory, dir: memory}
-	if !isMemory {
+	b := &Backend{catalog: catalog, logs: newLogPool(catalog, streams, opt), opt: opt, memory: path == memory}
+	if !b.memory {
 		b.dir = filepath.Dir(path)
-		// Readers get connections of their own, so that they never
-		// queue behind a write, and a write never behind them.
-		if b.reads, err = openPool(dsn, opt.maxOpenConns); err != nil {
-			_ = writes.Close()
-			return nil, errors.Wrapf(err, errors.Unavailable, "open %s for reading", path)
-		}
 	}
 	if err := b.migrate(ctx); err != nil {
 		_ = b.Close()
 		return nil, err
 	}
+	if !b.memory {
+		if err := b.sweep(ctx); err != nil {
+			_ = b.Close()
+			return nil, err
+		}
+	}
 	return b, nil
-}
-
-// openPool opens a pool of at most n connections to the database in dsn.
-func openPool(dsn string, n int) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(n)
-	db.SetMaxIdleConns(n)
-	// A connection is kept for as long as it is healthy: there is no
-	// server to reconnect to, and a fresh one would redo its pragmas.
-	db.SetConnMaxLifetime(0)
-	return db, nil
-}
-
-// dsn is what the driver is given for the database at path.
-func dsn(path string, opt options) string {
-	q := url.Values{}
-	// A write transaction takes the database's write lock as it begins,
-	// rather than when it first writes, which could fail a transaction
-	// that had already read.
-	q.Add("_txlock", "immediate")
-	// The pragmas are set on every connection a pool opens.
-	q.Add("_pragma", "busy_timeout("+strconv.FormatInt(opt.busyTimeout.Milliseconds(), 10)+")")
-	q.Add("_pragma", "journal_mode(WAL)")
-	q.Add("_pragma", "synchronous("+opt.synchronous+")")
-	q.Add("_pragma", "foreign_keys(ON)")
-	if path == memory {
-		return memory + "?" + q.Encode()
-	}
-	// A file: URI escapes the path, so that a directory with a space or a
-	// question mark in its name is not cut short. An absolute path goes
-	// behind an empty authority, which on Windows puts the drive letter
-	// after a slash: file:///D:/data/stream.db. Without the slash the
-	// drive would be read as the authority, as in file://D:/data.
-	p := filepath.ToSlash(path)
-	if isDrivePath(p) {
-		p = "/" + p
-	}
-	u := url.URL{Scheme: "file", Path: p}
-	u.RawQuery = q.Encode()
-	return u.String()
 }
 
 // Ping reports whether the backend can serve a query.
@@ -261,24 +262,27 @@ func (b *Backend) Ping(ctx context.Context) error {
 	if b.closed.Load() {
 		return store.ErrClosed()
 	}
-	return wrap(b.reads.PingContext(ctx))
+	return wrap(b.catalog.reads.PingContext(ctx))
 }
 
-// Close closes the database. A memory database is gone afterwards; a file
-// keeps everything committed to it.
+// Close closes the storage. A memory storage is gone afterwards; a file keeps
+// everything committed to it. It is safe to call more than once.
 func (b *Backend) Close() error {
 	if b.closed.Swap(true) {
 		return nil
 	}
-	// A file's WAL is folded into the file first, so that a copy of the
-	// file alone is complete. A database that is still busy is left as it
-	// is: the WAL is read back at the next open.
-	_, _ = b.writes.Exec(`pragma wal_checkpoint(truncate)`)
-	err := b.writes.Close()
-	if b.reads != b.writes {
-		err = stderrors.Join(err, b.reads.Close())
+	// The streams' files go first, each with its WAL folded into it, and
+	// the catalog's last, as it was the first.
+	err := b.logs.close()
+	return wrap(stderrors.Join(err, b.catalog.close()))
+}
+
+// closedErr reports whether the backend has been closed.
+func (b *Backend) closedErr() error {
+	if b.closed.Load() {
+		return store.ErrClosed()
 	}
-	return wrap(err)
+	return nil
 }
 
 // wrap gives a driver failure its code. A database that is locked by another
@@ -293,12 +297,4 @@ func wrap(err error) error {
 	default:
 		return errors.Wrap(err, errors.Unavailable)
 	}
-}
-
-// closedErr reports whether the backend has been closed.
-func (b *Backend) closedErr() error {
-	if b.closed.Load() {
-		return store.ErrClosed()
-	}
-	return nil
 }

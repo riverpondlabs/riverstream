@@ -3,10 +3,12 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	stderrors "errors"
 	"strings"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/domain"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -14,7 +16,7 @@ import (
 func (b *Backend) CommitOffsets(ctx context.Context, name string, commits []store.OffsetCommit) ([]error, error) {
 	// A commit to a partition that does not exist fails on its own; the
 	// others are stored.
-	return write(ctx, b, func(tx *sql.Tx) ([]error, error) {
+	return write(ctx, b.catalog, func(tx *sql.Tx) ([]error, error) {
 		id, err := groupSeq(ctx, tx, name)
 		if err != nil {
 			return nil, err
@@ -29,11 +31,19 @@ func (b *Backend) CommitOffsets(ctx context.Context, name string, commits []stor
 }
 
 // commitOffset stores one committed position, or reports the partition it
-// cannot be stored for.
+// cannot be stored for. The catalog alone is asked: a stream's count of its
+// partitions says which exist, and no stream's file is opened for it.
 func commitOffset(ctx context.Context, tx *sql.Tx, groupID int64, c store.OffsetCommit, now int64) error {
-	p, err := partition(ctx, tx, c.Partition)
-	if err != nil {
-		return err
+	var seq int64
+	var partitions int32
+	err := tx.QueryRowContext(ctx, `select seq, partitions from streams where name = ?`, c.Partition.Stream).Scan(&seq, &partitions)
+	switch {
+	case stderrors.Is(err, sql.ErrNoRows):
+		return errors.New(errors.UnknownStream, "stream %q", c.Partition.Stream)
+	case err != nil:
+		return wrap(err)
+	case c.Partition.Partition < 0 || c.Partition.Partition >= partitions:
+		return errors.New(errors.UnknownPartition, "partition %d of stream %q", c.Partition.Partition, c.Partition.Stream)
 	}
 	var metadata sql.NullString
 	if c.Metadata != nil {
@@ -46,7 +56,7 @@ func commitOffset(ctx context.Context, tx *sql.Tx, groupID int64, c store.Offset
 			offset = excluded.offset,
 			leader_epoch = excluded.leader_epoch,
 			metadata = excluded.metadata,
-			committed_at = excluded.committed_at`, groupID, p.streamID, c.Partition.Partition, c.Offset, c.LeaderEpoch, metadata, now)
+			committed_at = excluded.committed_at`, groupID, seq, c.Partition.Partition, c.Offset, c.LeaderEpoch, metadata, now)
 }
 
 // committedColumns are the columns of a committed position, as FetchOffsets
@@ -75,7 +85,7 @@ func scanCommitted(row interface{ Scan(dest ...any) error }) (domain.PartitionRe
 func (b *Backend) FetchOffsets(ctx context.Context, name string, partitions []domain.PartitionRef) (map[domain.PartitionRef]store.CommittedOffset, error) {
 	if partitions == nil {
 		// With no partitions, every position the group committed.
-		return read(ctx, b, func(tx *sql.Tx) (map[domain.PartitionRef]store.CommittedOffset, error) {
+		return read(ctx, b.catalog, func(tx *sql.Tx) (map[domain.PartitionRef]store.CommittedOffset, error) {
 			id, err := groupSeq(ctx, tx, name)
 			if err != nil {
 				return nil, err
@@ -102,7 +112,7 @@ func (b *Backend) FetchOffsets(ctx context.Context, name string, partitions []do
 	// With partitions, every one of them is answered, whether or not the
 	// group committed to it. The positions are read in one query at a
 	// time, rather than one query a partition.
-	return read(ctx, b, func(tx *sql.Tx) (map[domain.PartitionRef]store.CommittedOffset, error) {
+	return read(ctx, b.catalog, func(tx *sql.Tx) (map[domain.PartitionRef]store.CommittedOffset, error) {
 		id, err := groupSeq(ctx, tx, name)
 		if err != nil {
 			return nil, err

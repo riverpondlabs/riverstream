@@ -178,14 +178,32 @@ func TestDataSurvivesReopen(t *testing.T) {
 }
 
 func TestDatabasePragmas(t *testing.T) {
+	ctx := context.Background()
 	s := openFile(t)
 	for pragma, want := range map[string]string{"journal_mode": "wal", "foreign_keys": "1", "synchronous": "1"} {
 		var got string
-		if err := s.reads.QueryRow("pragma " + pragma).Scan(&got); err != nil {
-			t.Fatalf("pragma %s: %v", pragma, err)
+		if err := s.catalog.reads.QueryRow("pragma " + pragma).Scan(&got); err != nil {
+			t.Fatalf("catalog pragma %s: %v", pragma, err)
 		}
 		if got != want {
-			t.Errorf("pragma %s = %q, want %q", pragma, got, want)
+			t.Errorf("catalog pragma %s = %q, want %q", pragma, got, want)
+		}
+	}
+	if _, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1}); err != nil {
+		t.Fatal(err)
+	}
+	db, done, err := s.log(ctx, domain.PartitionRef{Stream: "orders", Partition: 0}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	for pragma, want := range map[string]string{"journal_mode": "wal", "foreign_keys": "1", "synchronous": "1", "cache_size": "-512"} {
+		var got string
+		if err := db.reads.QueryRow("pragma " + pragma).Scan(&got); err != nil {
+			t.Fatalf("stream pragma %s: %v", pragma, err)
+		}
+		if got != want {
+			t.Errorf("stream pragma %s = %q, want %q", pragma, got, want)
 		}
 	}
 }
@@ -210,7 +228,15 @@ func TestWriteLockedByAnotherConnection(t *testing.T) {
 		t.Fatalf("CreateStream: %v", err)
 	}
 	ref := domain.PartitionRef{Stream: "orders", Partition: 0}
-	lock, err := other.(*Backend).writes.BeginTx(ctx, nil)
+	if _, err := s.Watermarks(ctx, ref); err != nil {
+		t.Fatalf("Watermarks: %v", err)
+	}
+	db, done, err := other.(*Backend).log(ctx, ref, true)
+	if err != nil {
+		t.Fatalf("open the stream's file on the other handle: %v", err)
+	}
+	defer done()
+	lock, err := db.writes.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatalf("begin a write on the other handle: %v", err)
 	}
@@ -247,7 +273,7 @@ func TestDatabaseFromALaterBuildIsRefused(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	// A later build would have left a migration this one does not.
-	if _, err := s.(*Backend).writes.Exec(`insert into schema_migrations (version, applied_at) values (?, 0)`, len(migrationFiles)+1); err != nil {
+	if _, err := s.(*Backend).catalog.writes.Exec(`insert into schema_migrations (version, applied_at) values (?, 0)`, len(migrationFiles)+1); err != nil {
 		t.Fatalf("fake a later schema: %v", err)
 	}
 	if err := s.Close(); err != nil {
@@ -261,8 +287,17 @@ func TestDatabaseFromALaterBuildIsRefused(t *testing.T) {
 
 func TestParseOptions(t *testing.T) {
 	defaults := defaultOptions()
-	oneConnection := defaults
-	oneConnection.maxOpenConns = 1
+	fourConns := defaults
+	fourConns.maxOpenConns = 4
+	custom := options{
+		busyTimeout:       2 * time.Second,
+		synchronous:       "full",
+		maxOpenConns:      3,
+		maxOpenStreams:    64,
+		streamIdleTimeout: 30 * time.Second,
+	}
+	noIdle := defaults
+	noIdle.streamIdleTimeout = 0
 	cases := []struct {
 		url  string
 		path string
@@ -272,9 +307,10 @@ func TestParseOptions(t *testing.T) {
 		{"sqlite:///var/lib/riverstream/stream.db", "/var/lib/riverstream/stream.db", defaults},
 		{"sqlite:///D:/data/stream.db", "D:/data/stream.db", defaults},
 		{"sqlite:D:/data/stream.db", "D:/data/stream.db", defaults},
-		{"sqlite::memory:", memory, oneConnection},
-		{"sqlite::memory:?max_open_conns=4", memory, oneConnection},
-		{"sqlite:data/stream.db?busy_timeout=2s&synchronous=full&max_open_conns=3", "data/stream.db", options{busyTimeout: 2 * time.Second, synchronous: "full", maxOpenConns: 3}},
+		{"sqlite::memory:", memory, defaults},
+		{"sqlite::memory:?max_open_conns=4", memory, fourConns},
+		{"sqlite:data/stream.db?busy_timeout=2s&synchronous=full&max_open_conns=3&max_open_streams=64&stream_idle_timeout=30s", "data/stream.db", custom},
+		{"sqlite:data/stream.db?stream_idle_timeout=0s", "data/stream.db", noIdle},
 	}
 	for _, c := range cases {
 		t.Run(c.url, func(t *testing.T) {
@@ -301,6 +337,10 @@ func TestParseOptions(t *testing.T) {
 		"sqlite:data/stream.db?max_open_conns=0",
 		"sqlite:data/stream.db?max_open_conns=many",
 		"sqlite:data/stream.db?max_open_conns=2&max_open_conns=3",
+		"sqlite:data/stream.db?max_open_streams=0",
+		"sqlite:data/stream.db?max_open_streams=many",
+		"sqlite:data/stream.db?stream_idle_timeout=-1s",
+		"sqlite:data/stream.db?stream_idle_timeout=never",
 	} {
 		t.Run("rejects "+rawURL, func(t *testing.T) {
 			if _, _, err := parseOptions(mustParse(t, rawURL)); !stderrors.Is(err, errors.InvalidArgument) {
@@ -447,7 +487,12 @@ func TestCorruptStoredBatch(t *testing.T) {
 	if _, err := s.Append(ctx, ref, []*record.Batch{batch(1, 1)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.writes.Exec(`update batches set data = x'00' where stream_id = (select seq from streams where name = 'orders')`); err != nil {
+	db, done, err := s.log(ctx, ref, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	if _, err := db.writes.Exec(`update batches set data = x'00'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Read(ctx, ref, 0, domain.ReadLimit{MaxBytes: 1 << 20}); !stderrors.Is(err, errors.CorruptRecord) {
@@ -455,10 +500,10 @@ func TestCorruptStoredBatch(t *testing.T) {
 	}
 }
 
-// plan is how the database answers a query: a line for each step of it.
-func plan(t *testing.T, s *Backend, query string, args ...any) []string {
+// plan is how a database answers a query: a line for each step of it.
+func plan(t *testing.T, d *database, query string, args ...any) []string {
 	t.Helper()
-	rows, err := s.reads.QueryContext(context.Background(), "explain query plan "+query, args...)
+	rows, err := d.reads.QueryContext(context.Background(), "explain query plan "+query, args...)
 	if err != nil {
 		t.Fatalf("explain the plan of %q: %v", query, err)
 	}
@@ -477,13 +522,21 @@ func plan(t *testing.T, s *Backend, query string, args ...any) []string {
 
 // Every walk of a partition's batches starts where it is asked to. The
 // database keeps no statistics for its planner, and a search of the batches by
-// stream and partition alone, however natural it looks, walks past every batch
-// of the partition before the one asked for: a read at the end of a long
-// partition took seconds, and held a reader's connection all the while.
+// partition alone, however natural it looks, walks past every batch of the
+// partition before the one asked for: a read at the end of a long partition
+// took seconds, and held a reader's connection all the while.
 func TestAWalkOfTheBatchesStartsWhereItIsAskedTo(t *testing.T) {
+	ctx := context.Background()
 	s := openFile(t)
+	if _, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1}); err != nil {
+		t.Fatal(err)
+	}
+	db, done, err := s.log(ctx, domain.PartitionRef{Stream: "orders", Partition: 0}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
 	var (
-		stream      int64 = 1
 		partition   int32 = 0
 		from, to, n int64 = 0, 0, 1
 	)
@@ -492,22 +545,22 @@ func TestAWalkOfTheBatchesStartsWhereItIsAskedTo(t *testing.T) {
 		query string
 		args  []any
 	}{
-		{"a read", readBatches, []any{stream, partition, stream, partition, from}},
-		{"the first batch that reaches an offset, where a cut looks", batchReaching, []any{stream, partition, from}},
-		{"extents", batchExtents, []any{stream, partition, stream, partition, from, n}},
-		{"extents back from an offset", batchExtentsBefore, []any{stream, partition, from, to, n}},
-		{"the size of what a removal takes", sumBatches, []any{stream, partition, from, to}},
-		{"a removal", deleteBatchesQuery, []any{stream, partition, from, to}},
+		{"a read", readBatches, []any{partition, partition, from}},
+		{"the first batch that reaches an offset, where a cut looks", batchReaching, []any{partition, from}},
+		{"extents", batchExtents, []any{partition, partition, from, n}},
+		{"extents back from an offset", batchExtentsBefore, []any{partition, from, to, n}},
+		{"the size of what a removal takes", sumBatches, []any{partition, from, to}},
+		{"a removal", deleteBatchesQuery, []any{partition, from, to}},
 	}
 	for _, q := range queries {
 		t.Run(q.name, func(t *testing.T) {
-			lines := plan(t, s, q.query, q.args...)
+			lines := plan(t, db, q.query, q.args...)
 			seeks := false
 			for _, line := range lines {
 				switch {
 				case strings.Contains(line, "TEMP B-TREE"):
 					t.Errorf("the plan sorts what it walks: %q", line)
-				case strings.HasPrefix(line, "SEARCH batches USING PRIMARY KEY (stream_id=? AND partition=?)"):
+				case strings.HasPrefix(line, "SEARCH batches USING PRIMARY KEY (partition=?)"):
 					t.Errorf("the plan walks the partition from its start: %q", line)
 				case strings.Contains(line, "first_offset>"), strings.Contains(line, "first_offset<"), strings.Contains(line, "batches_by_last_offset"):
 					seeks = true
@@ -766,7 +819,7 @@ func TestChangedMigrationIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if _, err := s.(*Backend).writes.Exec(`update schema_migrations set checksum = 'not the migration' where version = 1`); err != nil {
+	if _, err := s.(*Backend).catalog.writes.Exec(`update schema_migrations set checksum = 'not the migration' where version = 1`); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {

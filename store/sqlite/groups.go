@@ -48,7 +48,7 @@ func groupSeq(ctx context.Context, q rowQuerier, name string) (int64, error) {
 
 // GetGroup returns a consumer group.
 func (b *Backend) GetGroup(ctx context.Context, name string) (store.GroupRecord, error) {
-	return read(ctx, b, func(tx *sql.Tx) (store.GroupRecord, error) {
+	return read(ctx, b.catalog, func(tx *sql.Tx) (store.GroupRecord, error) {
 		row, err := group(ctx, tx, name)
 		return row.GroupRecord, err
 	})
@@ -56,7 +56,7 @@ func (b *Backend) GetGroup(ctx context.Context, name string) (store.GroupRecord,
 
 // PutGroup stores a consumer group over the version it expects.
 func (b *Backend) PutGroup(ctx context.Context, rec store.GroupRecord, expectedVersion int64) (store.GroupRecord, error) {
-	return write(ctx, b, func(tx *sql.Tx) (store.GroupRecord, error) {
+	return write(ctx, b.catalog, func(tx *sql.Tx) (store.GroupRecord, error) {
 		current, err := group(ctx, tx, rec.Name)
 		exists := err == nil
 		if err != nil && !stderrors.Is(err, errors.UnknownGroup) {
@@ -90,14 +90,14 @@ func (b *Backend) PutGroup(ctx context.Context, rec store.GroupRecord, expectedV
 
 // DeleteGroup removes a consumer group. Its committed positions go with it.
 func (b *Backend) DeleteGroup(ctx context.Context, name string) error {
-	return update(ctx, b, func(tx *sql.Tx) error {
+	return update(ctx, b.catalog, func(tx *sql.Tx) error {
 		return exec(ctx, tx, errors.New(errors.UnknownGroup, "consumer group %q", name), `delete from groups where name = ?`, name)
 	})
 }
 
 // ListGroups lists consumer groups.
 func (b *Backend) ListGroups(ctx context.Context) ([]store.GroupSummary, error) {
-	return read(ctx, b, func(tx *sql.Tx) ([]store.GroupSummary, error) {
+	return read(ctx, b.catalog, func(tx *sql.Tx) ([]store.GroupSummary, error) {
 		rows, err := tx.QueryContext(ctx, `select name, protocol_type, state from groups order by name`)
 		if err != nil {
 			return nil, wrap(err)
