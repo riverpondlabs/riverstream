@@ -301,11 +301,9 @@ func (s *state) completeJoin(now time.Time) error {
 	s.Generation++
 	for _, m := range s.Members {
 		m.Joined, m.Synced, m.Assignment = false, false, nil
-		// A round may have taken longer than a session. Everyone who came
-		// through it starts a fresh one, rather than being found expired
-		// the moment the group looks at them.
-		m.lastHeartbeat = now
 	}
+	// A round may have taken longer than a session.
+	s.freshSessions(now)
 	s.State = CompletingRebalance
 	s.Sync = &syncPhase{Deadline: now.Add(s.rebalanceTimeout())}
 	return nil
@@ -360,9 +358,22 @@ func (s *state) assign(assignments []Assignment) {
 	}
 }
 
-// toStable ends a sync phase: every member has its assignment.
-func (s *state) toStable() {
+// freshSessions has every member start a whole session at now. A member may
+// have been kept past its session by the answer it was waiting for: once that
+// is behind it, it has its session to come back in with the next thing asked
+// of it, rather than being found expired the moment the group looks at it.
+func (s *state) freshSessions(now time.Time) {
+	for _, m := range s.Members {
+		m.lastHeartbeat = now
+	}
+}
+
+// toStable ends a sync phase: every member has its assignment. now is when it
+// ended, which is when every member's session starts: the phase may have taken
+// longer than one.
+func (s *state) toStable(now time.Time) {
 	s.State, s.Sync = Stable, nil
+	s.freshSessions(now)
 }
 
 // sameProtocols reports whether two protocol lists say the same.
@@ -399,9 +410,10 @@ func (s *state) settle(now time.Time) settled {
 	}
 }
 
-// settleJoin forgets a pending member that gave up, and ends the join phase
-// once everyone has joined and the wait is over, or when time runs out for
-// the rest.
+// settleJoin forgets a pending member that gave up, takes a member whose
+// session ended before it rejoined out of the group, and ends the join phase
+// once everyone has joined and the wait is over, or when time runs out for the
+// rest.
 func (s *state) settleJoin(now time.Time) settled {
 	join := s.Join
 	outcome := settled{}
@@ -410,6 +422,15 @@ func (s *state) settleJoin(now time.Time) settled {
 			delete(join.Pending, id)
 			outcome.changed = true
 		}
+	}
+	// A member that has not sent its join this round leaves when its session
+	// ends, as it would from a settled group. Until now it was kept to the
+	// rebalance timeout, which had everyone who did join wait that long for a
+	// member that was not coming: longer than a client waits for its own
+	// join, which then gave up, and left behind it a member that never
+	// synced.
+	if s.expire(now) {
+		outcome.changed = true
 	}
 	switch {
 	case s.allJoined() && !now.Before(join.NotBefore):
@@ -426,38 +447,54 @@ func (s *state) settleJoin(now time.Time) settled {
 }
 
 // settleSessions ends a sync phase that has run out of time, and takes out of
-// a settled group the members whose session has ended, which starts a new
-// round.
-//
-// While the group waits for its assignments no session ends: members do not
-// send heartbeats then, and have the rebalance timeout to sync in instead.
+// the group the members that are not heard from, which starts a new round. In
+// a sync phase a member that has not brought its sync leaves at the deadline,
+// and sooner once its session has ended.
 func (s *state) settleSessions(now time.Time) settled {
-	if s.Sync != nil {
-		if now.Before(s.Sync.Deadline) {
-			return settled{}
-		}
-		// A member that did not sync leaves the group, and the rest
-		// gathers again.
+	switch {
+	case s.Sync != nil && !now.Before(s.Sync.Deadline):
+		// A member that did not sync leaves the group.
 		s.Members = slices.DeleteFunc(s.Members, func(m *member) bool { return !m.Synced })
-		if len(s.Members) == 0 {
-			s.toEmpty(now)
-		} else {
-			s.startJoin(now, 0, false)
-		}
-		return settled{changed: true}
-	}
-	before := len(s.Members)
-	s.Members = slices.DeleteFunc(s.Members, func(m *member) bool { return !now.Before(m.lastHeartbeat.Add(m.SessionTimeout)) })
-	if len(s.Members) == before {
+	case !s.expire(now):
 		return settled{}
 	}
 	if len(s.Members) == 0 {
 		s.toEmpty(now)
-	} else {
-		// Whoever is left gathers again.
-		s.startJoin(now, 0, false)
+		return settled{changed: true}
 	}
+	// Whoever is left gathers again, each with a whole session to do it in.
+	s.freshSessions(now)
+	s.startJoin(now, 0, false)
 	return settled{changed: true}
+}
+
+// expire takes out of the group the members that are not heard from, and says
+// whether any left.
+func (s *state) expire(now time.Time) bool {
+	before := len(s.Members)
+	s.Members = slices.DeleteFunc(s.Members, func(m *member) bool { return !s.heardFrom(m, now) })
+	return len(s.Members) != before
+}
+
+// heardFrom says whether a member is still of the group at now, as Kafka's
+// hasSatisfiedHeartbeat has it: a member waiting for the answer to the request
+// of the phase in hand is, whatever its heartbeats, since it is there by that
+// very request. Any other is while its session lasts.
+func (s *state) heardFrom(m *member, now time.Time) bool {
+	return s.awaiting(m) || now.Before(m.lastHeartbeat.Add(m.SessionTimeout))
+}
+
+// awaiting says whether the member is waiting for the answer to the request of
+// the phase the group is in: its join in a join phase, and its sync in a sync
+// phase. No member is in a settled group.
+func (s *state) awaiting(m *member) bool {
+	switch s.State {
+	case PreparingRebalance:
+		return m.Joined
+	case CompletingRebalance:
+		return m.Synced
+	}
+	return false
 }
 
 // nextDeadline is when something is next due to happen in the group, if
@@ -487,8 +524,10 @@ func (s *state) nextDeadline(now time.Time, emptyTTL time.Duration) (time.Time, 
 		}
 	case CompletingRebalance:
 		earliest(s.Sync.Deadline)
-	case Stable:
-		for _, m := range s.Members {
+	}
+	// A member's session ends, unless it is waiting for its answer.
+	for _, m := range s.Members {
+		if !s.awaiting(m) {
 			earliest(m.lastHeartbeat.Add(m.SessionTimeout))
 		}
 	}

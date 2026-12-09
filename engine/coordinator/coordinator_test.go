@@ -91,11 +91,23 @@ func expectJoin(t *testing.T, r JoinResult, generation int32) {
 // answer and the generation they settled in.
 func settle(ctx context.Context, t *testing.T, c *Coordinator, group string, ids ...string) (JoinResult, int32) {
 	t.Helper()
-	var answers []<-chan JoinResult
-	for _, id := range ids {
-		answers = append(answers, joining(ctx, c, joinOf(group, id, "range")))
+	reqs := make([]JoinRequest, len(ids))
+	for i, id := range ids {
+		reqs[i] = joinOf(group, id, "range")
 	}
-	results := make([]JoinResult, len(ids))
+	return settleAs(ctx, t, c, reqs...)
+}
+
+// settleAs is settle for the requests given, which say what timeouts their
+// members ask for.
+func settleAs(ctx context.Context, t *testing.T, c *Coordinator, reqs ...JoinRequest) (JoinResult, int32) {
+	t.Helper()
+	group := reqs[0].Group
+	var answers []<-chan JoinResult
+	for _, req := range reqs {
+		answers = append(answers, joining(ctx, c, req))
+	}
+	results := make([]JoinResult, len(reqs))
 	for i, answer := range answers {
 		results[i] = <-answer
 		expectJoin(t, results[i], 1)
@@ -111,8 +123,8 @@ func settle(ctx context.Context, t *testing.T, c *Coordinator, group string, ids
 		t.Fatalf("no member was made the leader: %+v", results)
 	}
 	var assignments []Assignment
-	for _, id := range ids {
-		assignments = append(assignments, Assignment{MemberID: id, Bytes: []byte("assigned-" + id)})
+	for _, req := range reqs {
+		assignments = append(assignments, Assignment{MemberID: req.ClientID, Bytes: []byte("assigned-" + req.ClientID)})
 	}
 	if got := c.Sync(ctx, SyncRequest{Group: group, MemberID: leader.MemberID, Generation: generation, Assignments: assignments}); got.Err != nil {
 		t.Fatalf("the leader's sync: %v", got.Err)
@@ -328,7 +340,10 @@ func TestAMemberThatIsNotHeardFromLeaves(t *testing.T) {
 	})
 }
 
-func TestAMemberThatDoesNotRejoinLeavesAtTheDeadline(t *testing.T) {
+// A member that does not rejoin leaves the group when its session ends, as it
+// would from a settled group, and the round ends there: everyone who did join
+// is not kept waiting for the rebalance timeout.
+func TestAMemberThatDoesNotRejoinLeavesWhenItsSessionEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		c, _ := newCoordinator(t, Config{})
@@ -340,8 +355,40 @@ func TestAMemberThatDoesNotRejoinLeavesAtTheDeadline(t *testing.T) {
 		aJoin := joining(ctx, c, joinOf("g", "a", "range"))
 		rc := <-cJoin
 		ra := <-aJoin
-		// The round ends when b's time to rejoin runs out, 20 seconds
-		// after the round began.
+		// The round ends when b's session, which began as the group
+		// settled, has run its ten seconds.
+		if elapsed := time.Since(start); elapsed != session {
+			t.Errorf("the round ended after %v, want b's session of %v", elapsed, session)
+		}
+		expectJoin(t, ra, 2)
+		expectJoin(t, rc, 2)
+		if d := stateOf(ctx, c, "g"); len(d.Members) != 2 {
+			t.Errorf("the group has %+v, want a and c alone", d.Members)
+		}
+		synctest.Wait()
+	})
+}
+
+// A round keeps those in it to its end. A member that does not rejoin, and
+// whose session outlasts the round, is kept to the rebalance timeout; and one
+// that is waiting for its join is kept past its own session, since it is
+// there by the very request.
+func TestARoundKeepsThoseInItToItsEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		c, _ := newCoordinator(t, Config{})
+		// b's session is a minute, longer than a round may last.
+		b := joinOf("g", "b", "range")
+		b.SessionTimeout = time.Minute
+		settleAs(ctx, t, c, joinOf("g", "a", "range"), b)
+		start := time.Now()
+		cJoin := joining(ctx, c, joinOf("g", "c", "range"))
+		time.Sleep(time.Second)
+		aJoin := joining(ctx, c, joinOf("g", "a", "range"))
+		rc := <-cJoin
+		ra := <-aJoin
+		// The round ends when b's time to rejoin runs out, twenty seconds
+		// after the round began. a's own session ended meanwhile.
 		if elapsed := time.Since(start); elapsed != rebalance {
 			t.Errorf("the round ended after %v, want the rebalance timeout %v", elapsed, rebalance)
 		}
@@ -354,6 +401,43 @@ func TestAMemberThatDoesNotRejoinLeavesAtTheDeadline(t *testing.T) {
 	})
 }
 
+// A member that is heard from in a round, by a heartbeat, keeps its place
+// until it rejoins, past the session it had.
+func TestAMemberThatIsHeardFromInARoundKeepsItsPlace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		c, _ := newCoordinator(t, Config{})
+		settle(ctx, t, c, "g", "a", "b")
+		// A new member starts a round. a rejoins at once; b is nine
+		// seconds into its session when it says it is still there, and
+		// rejoins three seconds after its session would have ended.
+		start := time.Now()
+		cJoin := joining(ctx, c, joinOf("g", "c", "range"))
+		time.Sleep(time.Second)
+		aJoin := joining(ctx, c, joinOf("g", "a", "range"))
+		time.Sleep(session - 2*time.Second)
+		beat := c.Heartbeat(ctx, HeartbeatRequest{Group: "g", MemberID: "b", Generation: 1})
+		if !stderrors.Is(beat, errors.RebalanceInProgress) {
+			t.Fatalf("b's heartbeat in the round: %v, want RebalanceInProgress", beat)
+		}
+		time.Sleep(4 * time.Second)
+		bJoin := joining(ctx, c, joinOf("g", "b", "range"))
+		ra, rb, rc := <-aJoin, <-bJoin, <-cJoin
+		if elapsed := time.Since(start); elapsed != session+3*time.Second {
+			t.Errorf("the round ended after %v, want when b rejoined, %v", elapsed, session+3*time.Second)
+		}
+		expectJoin(t, ra, 2)
+		expectJoin(t, rb, 2)
+		expectJoin(t, rc, 2)
+		if d := stateOf(ctx, c, "g"); len(d.Members) != 3 {
+			t.Errorf("the group has %+v, want a, b and c", d.Members)
+		}
+		synctest.Wait()
+	})
+}
+
+// A leader that never syncs leaves the group when its session ends, and the
+// rest gathers again at that moment, and not at the rebalance timeout.
 func TestALeaderThatNeverSyncs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
@@ -364,7 +448,8 @@ func TestALeaderThatNeverSyncs(t *testing.T) {
 		expectJoin(t, ra, 1)
 		expectJoin(t, rb, 1)
 		// Whichever of the two is the leader never syncs. The other syncs
-		// and waits for the leader's assignments, which never come.
+		// and waits for the leader's assignments, which never come, past
+		// its own session: it is there by its sync.
 		leader, follower := ra, rb
 		if rb.MemberID == rb.Leader {
 			leader, follower = rb, ra
@@ -372,11 +457,11 @@ func TestALeaderThatNeverSyncs(t *testing.T) {
 		start := time.Now()
 		sync := syncing(ctx, c, SyncRequest{Group: "g", MemberID: follower.MemberID, Generation: 1})
 		got := <-sync
-		if elapsed := time.Since(start); elapsed != rebalance {
-			t.Errorf("the follower's sync waited %v, want the rebalance timeout %v", elapsed, rebalance)
+		if elapsed := time.Since(start); elapsed != session {
+			t.Errorf("the follower's sync waited %v, want the leader's session of %v", elapsed, session)
 		}
 		if !stderrors.Is(got.Err, errors.RebalanceInProgress) {
-			t.Errorf("the follower's sync = %+v, want RebalanceInProgress once the leader's time ran out", got)
+			t.Errorf("the follower's sync = %+v, want RebalanceInProgress once the leader's session ended", got)
 		}
 		// The leader is out of the group, and the follower has it to
 		// itself.
@@ -388,6 +473,101 @@ func TestALeaderThatNeverSyncs(t *testing.T) {
 		expectJoin(t, back, 2)
 		if back.Leader != follower.MemberID {
 			t.Errorf("the leader is %q, want %s", back.Leader, follower.MemberID)
+		}
+		synctest.Wait()
+	})
+}
+
+// A leader that never syncs, and whose session outlasts the sync phase, is
+// kept to the rebalance timeout.
+func TestALeaderWhoseSessionOutlastsThePhaseNeverSyncs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		c, _ := newCoordinator(t, Config{})
+		// Both ask for a session of a minute, longer than the phase may
+		// last.
+		long := func(id string) JoinRequest {
+			req := joinOf("g", id, "range")
+			req.SessionTimeout = time.Minute
+			return req
+		}
+		a := joining(ctx, c, long("a"))
+		b := joining(ctx, c, long("b"))
+		ra, rb := <-a, <-b
+		expectJoin(t, ra, 1)
+		expectJoin(t, rb, 1)
+		// The leader never syncs. The other syncs, and waits for the
+		// assignments, which never come, until the phase's time runs out.
+		follower := ra
+		if rb.MemberID != rb.Leader {
+			follower = rb
+		}
+		start := time.Now()
+		sync := syncing(ctx, c, SyncRequest{Group: "g", MemberID: follower.MemberID, Generation: 1})
+		got := <-sync
+		if elapsed := time.Since(start); elapsed != rebalance {
+			t.Errorf("the follower's sync waited %v, want the rebalance timeout %v", elapsed, rebalance)
+		}
+		if !stderrors.Is(got.Err, errors.RebalanceInProgress) {
+			t.Errorf("the follower's sync = %+v, want RebalanceInProgress once the leader's time ran out", got)
+		}
+		if d := stateOf(ctx, c, "g"); len(d.Members) != 1 || d.Members[0].MemberID != follower.MemberID {
+			t.Errorf("the group has %+v, want %s alone", d.Members, follower.MemberID)
+		}
+		synctest.Wait()
+	})
+}
+
+// A sync phase may outlast the sessions of the members waiting in it. The
+// group that comes out of it is settled, with them in it, each with a whole
+// session to be heard in.
+func TestASyncPhaseThatOutlastsASessionSettles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		c, _ := newCoordinator(t, Config{})
+		// a, the first to join, is the leader, and has the session to take
+		// its time bringing the assignments. b and c have ten seconds.
+		leader := joinOf("g", "a", "range")
+		leader.SessionTimeout = time.Minute
+		a := joining(ctx, c, leader)
+		time.Sleep(time.Second)
+		b := joining(ctx, c, joinOf("g", "b", "range"))
+		d := joining(ctx, c, joinOf("g", "c", "range"))
+		ra, rb, rc := <-a, <-b, <-d
+		expectJoin(t, ra, 1)
+		expectJoin(t, rb, 1)
+		expectJoin(t, rc, 1)
+		if ra.MemberID != ra.Leader {
+			t.Fatalf("the leader is %q, want a, the first to have joined", ra.Leader)
+		}
+		// b and c sync at once, and wait: the leader takes five seconds
+		// longer than their session.
+		sb := syncing(ctx, c, SyncRequest{Group: "g", MemberID: "b", Generation: 1})
+		sc := syncing(ctx, c, SyncRequest{Group: "g", MemberID: "c", Generation: 1})
+		time.Sleep(session + 5*time.Second)
+		got := c.Sync(ctx, SyncRequest{Group: "g", MemberID: "a", Generation: 1, Assignments: []Assignment{
+			{MemberID: "a", Bytes: []byte("assigned-a")},
+			{MemberID: "b", Bytes: []byte("assigned-b")},
+			{MemberID: "c", Bytes: []byte("assigned-c")},
+		}})
+		if got.Err != nil {
+			t.Fatalf("the leader's sync: %v", got.Err)
+		}
+		if r := <-sb; r.Err != nil || string(r.Assignment) != "assigned-b" {
+			t.Errorf("b's sync = %+v, want its assignment", r)
+		}
+		if r := <-sc; r.Err != nil || string(r.Assignment) != "assigned-c" {
+			t.Errorf("c's sync = %+v, want its assignment", r)
+		}
+		if d := stateOf(ctx, c, "g"); d.State != Stable || len(d.Members) != 3 {
+			t.Fatalf("the group is %s with %+v, want Stable with a, b and c", d.State, d.Members)
+		}
+		// b and c have a session to say they are there.
+		time.Sleep(session - time.Second)
+		for _, id := range []string{"b", "c"} {
+			if err := c.Heartbeat(ctx, HeartbeatRequest{Group: "g", MemberID: id, Generation: 1}); err != nil {
+				t.Errorf("%s's heartbeat in the settled group: %v", id, err)
+			}
 		}
 		synctest.Wait()
 	})

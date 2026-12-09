@@ -287,7 +287,7 @@ func (c *Coordinator) Sync(ctx context.Context, req SyncRequest) SyncResult {
 	m.Synced = true
 	if m.ID == g.st.Leader {
 		g.st.assign(req.Assignments)
-		g.st.toStable()
+		g.st.toStable(now)
 	}
 	if err := c.save(ctx, g); err != nil {
 		return SyncResult{Err: err}
