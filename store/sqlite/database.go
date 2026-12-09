@@ -29,6 +29,10 @@ type database struct {
 	mu     sync.Mutex
 	memory bool
 	closed atomic.Bool
+	// written says that a write transaction has committed on the database
+	// since it was opened, so that its WAL holds something to fold into the
+	// file before it is closed.
+	written atomic.Bool
 }
 
 // openDatabase opens the database at path, a file or ":memory:", with the
@@ -115,13 +119,15 @@ func (d *database) closedErr() error {
 // close closes the database, and waits for the calls using it to be done. A
 // file's WAL is folded into the file first, so that a copy of the file alone
 // is complete, and so that a file can be removed after: Windows holds one
-// that is open. A database that is still busy is left as it is: the WAL is
-// read back at the next open.
+// that is open. A file that was not written to since it was opened has
+// nothing to fold, and is only closed: the last connection to a file takes
+// its WAL and its index away. A database that is still busy is left as it
+// is: the WAL is read back at the next open.
 func (d *database) close() error {
 	if d.closed.Swap(true) {
 		return nil
 	}
-	if !d.memory {
+	if !d.memory && d.written.Load() {
 		_, _ = d.writes.Exec(`pragma wal_checkpoint(truncate)`)
 	}
 	err := d.writes.Close()

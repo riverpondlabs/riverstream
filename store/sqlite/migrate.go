@@ -155,15 +155,28 @@ var logMigrationFiles = []string{
 
 // migrateLog brings a stream's file's schema up to date. A file written by a
 // later version of riverstream, with a migration this one does not have, is
-// refused rather than damaged.
+// refused rather than damaged. A file that is up to date is only read: its
+// version is looked at in a read, and no write transaction is taken. A file
+// that was written to on opening would have a WAL to fold into it on closing,
+// and a stream's file is opened for most of the looks at its partitions.
 func migrateLog(ctx context.Context, d *database) error {
+	version, err := logSchemaVersion(ctx, d)
+	if err != nil {
+		return err
+	}
+	if version > len(logMigrationFiles) {
+		return logFromLaterBuild(version)
+	}
+	if version == len(logMigrationFiles) {
+		return nil
+	}
 	return update(ctx, d, func(tx *sql.Tx) error {
-		var version int
-		if err := tx.QueryRowContext(ctx, `pragma user_version`).Scan(&version); err != nil {
-			return wrap(err)
+		version, err := logSchemaVersionOf(ctx, tx)
+		if err != nil {
+			return err
 		}
 		if version > len(logMigrationFiles) {
-			return errors.New(errors.Unsupported, "a stream's file is at schema version %d, and this build knows up to %d", version, len(logMigrationFiles))
+			return logFromLaterBuild(version)
 		}
 		for i, name := range logMigrationFiles {
 			if i < version {
@@ -179,6 +192,28 @@ func migrateLog(ctx context.Context, d *database) error {
 		}
 		return run(ctx, tx, `pragma user_version = `+strconv.Itoa(len(logMigrationFiles)))
 	})
+}
+
+// logSchemaVersion reads a stream's file's schema version in a read of its
+// own.
+func logSchemaVersion(ctx context.Context, d *database) (int, error) {
+	return read(ctx, d, func(tx *sql.Tx) (int, error) { return logSchemaVersionOf(ctx, tx) })
+}
+
+// logSchemaVersionOf reads a stream's file's schema version on a transaction,
+// which the file keeps in its user_version.
+func logSchemaVersionOf(ctx context.Context, q rowQuerier) (int, error) {
+	var version int
+	if err := q.QueryRowContext(ctx, `pragma user_version`).Scan(&version); err != nil {
+		return 0, wrap(err)
+	}
+	return version, nil
+}
+
+// logFromLaterBuild is the refusal of a stream's file that this build cannot
+// read.
+func logFromLaterBuild(version int) error {
+	return errors.New(errors.Unsupported, "a stream's file is at schema version %d, and this build knows up to %d", version, len(logMigrationFiles))
 }
 
 // makePartitions sees to it that a stream's file has a row for each of the

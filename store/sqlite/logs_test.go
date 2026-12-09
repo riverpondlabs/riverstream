@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
 	stderrors "errors"
 	"net/url"
@@ -335,6 +336,81 @@ func TestStreamFileFromALaterBuildIsRefused(t *testing.T) {
 	if _, err := reopened.Watermarks(ctx, ref); !stderrors.Is(err, errors.Unsupported) {
 		t.Fatalf("Watermarks on later stream schema: err = %v, want Unsupported", err)
 	}
+}
+
+func TestAStreamFileIsNotWrittenToWhenItIsOnlyRead(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "stream.db")
+	s := openAt(t, path)
+	stream, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 2})
+	if err != nil {
+		t.Fatalf("CreateStream: %v", err)
+	}
+	refs := []domain.PartitionRef{{Stream: "orders", Partition: 0}, {Stream: "orders", Partition: 1}}
+	for _, ref := range refs {
+		if _, err := s.Append(ctx, ref, []*record.Batch{batch(2, 1)}); err != nil {
+			t.Fatalf("Append: %v", err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	file := s.logs.file(stream.ID)
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The storage is opened again, so that every look at the stream opens
+	// its file.
+	s = openAt(t, path)
+	looks := []func() error{
+		func() error { _, err := s.Watermarks(ctx, refs[0]); return err },
+		func() error { _, err := s.WatermarksMany(ctx, refs); return err },
+		func() error { _, err := s.Extents(ctx, refs[0], 0, 10); return err },
+		func() error { _, err := s.Read(ctx, refs[0], 0, domain.ReadLimit{MaxBytes: 1 << 20}); return err },
+	}
+	for _, look := range looks {
+		if err := look(); err != nil {
+			t.Fatalf("a look at the stream: %v", err)
+		}
+	}
+	db, done, err := s.log(ctx, refs[0], true)
+	if err != nil {
+		t.Fatalf("holding the stream's file: %v", err)
+	}
+	written := db.written.Load()
+	done()
+	if written {
+		t.Errorf("the stream's file was written to: it was only looked at")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close again: %v", err)
+	}
+
+	after, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("looking at the stream's file changed it: %d bytes before, %d after", len(before), len(after))
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Stat(file + suffix); !stderrors.Is(err, os.ErrNotExist) {
+			t.Errorf("the file's %s is still there once it is closed: err = %v", suffix, err)
+		}
+	}
+}
+
+// openAt opens the database at path, which is closed by the test unless the
+// test closes it.
+func openAt(t *testing.T, path string) *Backend {
+	t.Helper()
+	raw, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatalf("Open(%s): %v", path, err)
+	}
+	return raw.(*Backend)
 }
 
 func TestVacuumRespectsMinReclaim(t *testing.T) {
