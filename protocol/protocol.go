@@ -9,8 +9,9 @@
 //
 // The package also holds what every request-response protocol over a
 // connection needs, so that one does not write it again: length-prefixed
-// frames read within limits and written whole, and the session a connection
-// keeps between its requests.
+// frames read within limits and written whole, frames received into storage
+// lent for the frame alone, and the session a connection keeps between its
+// requests.
 package protocol
 
 import (
@@ -19,6 +20,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sort"
 	"sync"
 	"time"
 )
@@ -72,11 +74,116 @@ const Chunk = 64 << 10
 // length, and then that many bytes. It returns the frame's bytes, which are
 // in buf's storage when they fit and in storage of their own when they do
 // not, so that a caller that hands the last frame's slice back reuses what
-// it read before.
+// it read before. A server with connections to spare receives with Receive.
 //
 // A connection may take IdleTimeout before the frame begins, and Timeout
 // over each stretch of the frame's bytes.
 func ReadFrame(conn net.Conn, buf []byte, limits FrameLimits) ([]byte, error) {
+	return readFrame(conn, buf, limits, func(frame []byte, room int) []byte {
+		return make([]byte, len(frame), room)
+	})
+}
+
+// Received is a frame received by Receive: its bytes, and the storage they are
+// in, which Release gives back. The zero value is no frame, which Release
+// lets go of.
+type Received struct {
+	frame   []byte
+	storage *[]byte
+}
+
+// Bytes returns the frame's bytes. The length is not among them.
+func (r Received) Bytes() []byte { return r.frame }
+
+// Receive reads one frame as ReadFrame does, into storage the package lends
+// for the frame alone: a connection holds none of it while it waits for a
+// frame, and holds it only until the frame is released. A server that serves
+// its connections this way has any number of them idle at the cost of their
+// goroutines. One that read into a buffer of its own had a chunk of storage
+// made for every connection before a byte came on it, and kept the largest
+// frame a connection ever sent for as long as the connection lasted.
+//
+// The storage grows as the frame arrives, as ReadFrame's does: a frame that
+// is declared and never arrives has no more lent for it than the chunk in
+// hand. What was read of a frame that failed is returned too, to be
+// released with the rest.
+func Receive(conn net.Conn, limits FrameLimits) (Received, error) {
+	var storage *[]byte
+	frame, err := readFrame(conn, nil, limits, func(frame []byte, room int) []byte {
+		grown, fresh := take(room)
+		// What the frame was in is let go of once its bytes are over.
+		Release(Received{storage: storage})
+		storage = fresh
+		grown = grown[:len(frame)]
+		copy(grown, frame)
+		return grown
+	})
+	return Received{frame: frame, storage: storage}, err
+}
+
+// Release gives back the storage a frame was received in, for the next frame
+// of any connection. Hand it what Receive returned, once nothing refers to
+// the frame: storage given here is lent on, to be written over.
+func Release(received Received) {
+	if received.storage == nil {
+		return
+	}
+	room := cap(*received.storage)
+	class := sort.SearchInts(lentSizes, room)
+	// Storage of a size that is not lent, the frame's own past every size, is
+	// the garbage collector's.
+	if class == len(lentSizes) || lentSizes[class] != room {
+		return
+	}
+	lent[class].Put(received.storage)
+}
+
+// lentMin is the least storage lent.
+const lentMin = 4 << 10
+
+// lentSizes are the sizes storage is lent in: the powers of two from lentMin,
+// and between each two of them half again the lesser. A frame takes the
+// smallest with room for what it has asked for so far, which is at most half
+// again that, where the powers alone would have it take up to twice.
+var lentSizes = func() (sizes []int) {
+	for power := lentMin; power <= 128<<20; power *= 2 {
+		sizes = append(sizes, power, power*3/2)
+	}
+	return sizes
+}()
+
+// lent is the storage of each size that has been released and not lent
+// again. What is here is lent again before more is made, so that a stream of
+// frames takes no storage but what is in hand; and what stands here is the
+// garbage collector's at its next go, so that nothing is held for a load
+// that is over.
+//
+// What is lent is a pointer to the storage, so that lending it on takes no
+// allocation of its own.
+var lent = make([]sync.Pool, len(lentSizes))
+
+// take returns storage with room for at least room bytes, lent, and a pointer
+// to it to release by.
+func take(room int) ([]byte, *[]byte) {
+	class := sort.SearchInts(lentSizes, room)
+	if class == len(lentSizes) {
+		// Past every size lent: storage of the frame's own.
+		storage := new([]byte)
+		*storage = make([]byte, room)
+		return *storage, storage
+	}
+	if storage, ok := lent[class].Get().(*[]byte); ok {
+		return *storage, storage
+	}
+	storage := new([]byte)
+	*storage = make([]byte, lentSizes[class])
+	return *storage, storage
+}
+
+// readFrame reads one frame as ReadFrame says. grow makes a frame's storage
+// over, with room for room bytes: what there is of the frame is copied into
+// what it returns.
+func readFrame(conn net.Conn, buf []byte, limits FrameLimits, grow func(frame []byte, room int) []byte) ([]byte, error) {
 	if err := conn.SetReadDeadline(deadline(limits.IdleTimeout)); err != nil {
 		return buf, err
 	}
@@ -99,7 +206,7 @@ func ReadFrame(conn net.Conn, buf []byte, limits FrameLimits) ([]byte, error) {
 	for len(frame) < size {
 		want := min(Chunk, size-len(frame))
 		if cap(frame)-len(frame) < want {
-			grown := make([]byte, len(frame), roomFor(cap(frame), len(frame)+want, size))
+			grown := grow(frame, roomFor(cap(frame), len(frame)+want, size))
 			copy(grown, frame)
 			frame = grown
 		}

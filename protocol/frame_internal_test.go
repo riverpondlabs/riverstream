@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -89,6 +90,98 @@ func TestReadFrameGrowsItsBufferByDoubling(t *testing.T) {
 	// fewer than the frame of one byte.
 	if got := allocsToRead(wire(size), last); got != one-1 {
 		t.Errorf("a frame read into a buffer that holds it takes %g allocations, want %g", got, one-1)
+	}
+}
+
+// sevens is a frame of n bytes of sevens, as it is on the wire.
+func sevens(n int) []byte {
+	wire := make([]byte, 4+n)
+	binary.BigEndian.PutUint32(wire, uint32(n))
+	for i := 4; i < len(wire); i++ {
+		wire[i] = 7
+	}
+	return wire
+}
+
+// A frame received comes back as one read: whole, with the room ReadFrame
+// would have given it at the least, and half again that at the most, where
+// the sizes lent are the powers of two with half again each between them.
+func TestReceiveReadsWhatReadFrameReads(t *testing.T) {
+	conn := &memoryConn{frame: bytes.NewReader(nil)}
+	limits := FrameLimits{MaxBytes: 128 * Chunk}
+	for _, size := range []int{1, 100, lentMin, lentMin + 1, 6 * lentMin, Chunk - 1, Chunk, Chunk + 1, 5*Chunk + 1, 100*Chunk + 1} {
+		wire := sevens(size)
+		conn.frame.Reset(wire)
+		want, err := ReadFrame(conn, nil, limits)
+		if err != nil {
+			t.Fatalf("a frame of %d bytes read: %v", size, err)
+		}
+		conn.frame.Reset(wire)
+		got, err := Receive(conn, limits)
+		if err != nil || !bytes.Equal(got.Bytes(), want) {
+			t.Fatalf("a frame of %d bytes received: %d bytes, err %v", size, len(got.Bytes()), err)
+		}
+		if room := cap(got.Bytes()); room < cap(want) || room > max(lentMin, cap(want)*3/2) {
+			t.Errorf("a frame of %d bytes was received in room for %d, want %d to %d", size, room, cap(want), max(lentMin, cap(want)*3/2))
+		}
+		Release(got)
+	}
+}
+
+// Storage released is lent to the next frame, whatever connection it comes
+// on. One processor is kept to for it: the store a frame is lent from is the
+// processor's own. Under the race detector a fourth of what is released is
+// dropped on purpose, to shake races out, so the frames are received until
+// the storage comes back, which is within a few goes.
+func TestReleasedStorageIsLentAgain(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	conn := &memoryConn{frame: bytes.NewReader(nil)}
+	limits := FrameLimits{MaxBytes: Chunk}
+	receive := func() Received {
+		conn.frame.Reset(sevens(100))
+		frame, err := Receive(conn, limits)
+		if err != nil {
+			t.Fatalf("a frame of 100 bytes: %v", err)
+		}
+		return frame
+	}
+	for range 20 {
+		first := receive()
+		Release(first)
+		second := receive()
+		Release(second)
+		if &second.Bytes()[:1][0] == &first.Bytes()[:1][0] {
+			return
+		}
+	}
+	t.Errorf("twenty frames received one after the other took storage of their own, want the one released before lent again")
+}
+
+// Nothing is made for a frame before its length is in, and once it is, no
+// more than the chunk in hand: a frame that is declared and never arrives has
+// a chunk made for it, and no more.
+func TestNothingIsMadeBeforeAFrameArrives(t *testing.T) {
+	conn := &memoryConn{frame: bytes.NewReader(nil)}
+	var rooms []int
+	grow := func(frame []byte, room int) []byte {
+		rooms = append(rooms, room)
+		return make([]byte, len(frame), room)
+	}
+	limits := FrameLimits{MaxBytes: 8 * Chunk}
+	conn.frame.Reset(nil)
+	if _, err := readFrame(conn, nil, limits, grow); err == nil {
+		t.Fatal("a connection that sent nothing was read without an error")
+	}
+	if len(rooms) != 0 {
+		t.Errorf("a frame that was not begun had storage made for it %d times, want none", len(rooms))
+	}
+	// A length that says eight chunks are coming, and no byte of them.
+	conn.frame.Reset([]byte{0, 0x08, 0, 0})
+	if _, err := readFrame(conn, nil, limits, grow); err == nil {
+		t.Fatal("a frame without its bytes was read without an error")
+	}
+	if len(rooms) != 1 || rooms[0] != Chunk {
+		t.Errorf("a frame that never arrived had storage made for %v bytes, want one chunk alone", rooms)
 	}
 }
 
