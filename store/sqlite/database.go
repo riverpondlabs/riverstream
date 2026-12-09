@@ -33,6 +33,9 @@ type database struct {
 	// since it was opened, so that its WAL holds something to fold into the
 	// file before it is closed.
 	written atomic.Bool
+	// changed, when it is set, is told that a write transaction has
+	// committed, before the writer is told that its write is done.
+	changed func()
 }
 
 // openDatabase opens the database at path, a file or ":memory:", with the

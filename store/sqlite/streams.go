@@ -282,6 +282,9 @@ func (b *Backend) DeleteStream(ctx context.Context, name string) error {
 	// away with: the other way about, a process that ended between the two
 	// would leave a stream whose log is gone.
 	b.logs.forget(id)
+	// What was remembered of where its logs are goes with it: the name is
+	// looked up in the catalog again if it is asked for again.
+	b.marks.forget(name)
 	return nil
 }
 

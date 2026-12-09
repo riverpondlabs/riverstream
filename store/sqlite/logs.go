@@ -36,6 +36,10 @@ type logPool struct {
 
 	mu   sync.Mutex
 	open map[domain.ID]*openLog
+	// written, when it is set, is told the name of a stream whose file a
+	// write transaction has committed to: it is what makes what the backend
+	// remembers of the stream's watermarks stale.
+	written func(name string)
 }
 
 // openLog is a stream's file while it is open.
@@ -172,6 +176,9 @@ func (p *logPool) make(ctx context.Context, s stream) (*database, error) {
 	if err != nil {
 		return nil, errors.Wrapf(err, errors.Unavailable, "open the log of stream %q", s.name)
 	}
+	if p.written != nil {
+		db.changed = func() { p.written(s.name) }
+	}
 	if err := migrateLog(ctx, db); err != nil {
 		_ = db.close()
 		return nil, err
@@ -180,8 +187,16 @@ func (p *logPool) make(ctx context.Context, s stream) (*database, error) {
 		_ = db.close()
 		return nil, err
 	}
+	if logMade != nil {
+		logMade()
+	}
 	return db, nil
 }
+
+// logMade, when it is set, is called once a stream's file is made ready for
+// the calls that asked for it. It is for a test, which counts how often a
+// stream's file is opened.
+var logMade func()
 
 // path is where a stream's log is kept: its file, or, when the storage is
 // only in this process, a memory database of the stream's own, which lives as

@@ -208,7 +208,9 @@ type Backend struct {
 	catalog *database
 	// logs are the streams' files, the ones open at the moment.
 	logs *logPool
-	opt  options
+	// marks is where the streams' logs are, as the backend remembers them.
+	marks *marks
+	opt   options
 	// dir is the absolute path of the directory the catalog is in, which
 	// Location tells of with the room left on its volume.
 	dir string
@@ -240,7 +242,8 @@ func open(ctx context.Context, path string, opt options) (*Backend, error) {
 	if err != nil {
 		return nil, errors.Wrapf(err, errors.Unavailable, "open %s", path)
 	}
-	b := &Backend{catalog: catalog, logs: newLogPool(catalog, streams, opt), opt: opt, memory: path == memory}
+	b := &Backend{catalog: catalog, logs: newLogPool(catalog, streams, opt), marks: newMarks(), opt: opt, memory: path == memory}
+	b.logs.written = b.marks.written
 	if !b.memory {
 		b.dir = filepath.Dir(path)
 	}

@@ -43,6 +43,9 @@ func write[T any](ctx context.Context, d *database, fn func(tx *sql.Tx) (T, erro
 		return zero, wrap(err)
 	}
 	d.written.Store(true)
+	if d.changed != nil {
+		d.changed()
+	}
 	return result, nil
 }
 

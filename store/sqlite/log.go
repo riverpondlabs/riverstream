@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	stderrors "errors"
-	"strings"
 
 	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
@@ -328,114 +327,27 @@ func (b *Backend) ExtentsBefore(ctx context.Context, ref domain.PartitionRef, of
 
 // Watermarks returns a partition's watermarks.
 func (b *Backend) Watermarks(ctx context.Context, ref domain.PartitionRef) (domain.Watermarks, error) {
-	db, done, err := b.log(ctx, ref, true)
+	if err := b.closedErr(); err != nil {
+		return domain.Watermarks{}, err
+	}
+	told, err := b.watermarksOf(ctx, []domain.PartitionRef{ref})
 	if err != nil {
 		return domain.Watermarks{}, err
 	}
-	defer done()
-	return watermarks(ctx, db, ref)
+	return told[0].Watermarks, told[0].Err
 }
 
 // WatermarksMany returns the watermarks of each partition named, in the order
-// named. The streams are found in the catalog in one read, and each one's
-// file is read in one query. A partition that is not there has its error in
+// named, as Watermarks does. A partition that is not there has its error in
 // its place, and the others are still told of.
-//
-// The watermarks are each as of their own stream's read, and not of one
-// moment for them all: a stream's log is a file of its own, and there is no
-// reading several as one.
 func (b *Backend) WatermarksMany(ctx context.Context, refs []domain.PartitionRef) ([]domain.PartitionWatermark, error) {
 	if len(refs) == 0 {
 		return []domain.PartitionWatermark{}, nil
 	}
-	var names []string
-	seen := make(map[string]struct{}, len(refs))
-	for _, ref := range refs {
-		if _, ok := seen[ref.Stream]; !ok {
-			seen[ref.Stream] = struct{}{}
-			names = append(names, ref.Stream)
-		}
-	}
-	streams, err := b.streamsOf(ctx, names)
-	if err != nil {
+	if err := b.closedErr(); err != nil {
 		return nil, err
 	}
-	out := make([]domain.PartitionWatermark, len(refs))
-	// places are the places in the answer that wait on each stream.
-	places := make(map[string][]int, len(names))
-	for i, ref := range refs {
-		out[i].Ref = ref
-		s, ok := streams[ref.Stream]
-		switch {
-		case !ok:
-			out[i].Err = errors.New(errors.UnknownStream, "stream %q", ref.Stream)
-		case ref.Partition < 0 || ref.Partition >= s.partitions:
-			out[i].Err = errors.New(errors.UnknownPartition, "partition %d of stream %q", ref.Partition, ref.Stream)
-		default:
-			places[ref.Stream] = append(places[ref.Stream], i)
-		}
-	}
-	for _, name := range names {
-		at := places[name]
-		if len(at) == 0 {
-			continue
-		}
-		// A look at many streams keeps none of them open by itself.
-		db, done, err := b.logs.hold(ctx, streams[name], false)
-		if err != nil {
-			return nil, err
-		}
-		err = query(ctx, db, func(tx *sql.Tx) error {
-			for start := 0; start < len(at); start += 400 {
-				end := min(start+400, len(at))
-				args := make([]any, 0, end-start)
-				var wanted strings.Builder
-				for j, i := range at[start:end] {
-					if j > 0 {
-						wanted.WriteString(",")
-					}
-					wanted.WriteString("?")
-					args = append(args, refs[i].Partition)
-				}
-				rows, qerr := tx.QueryContext(ctx, `select partition, log_start_offset, log_end_offset, size_bytes
-					from stream_partitions where partition in (`+wanted.String()+`)`, args...)
-				if qerr != nil {
-					return wrap(qerr)
-				}
-				found := make(map[int32]domain.Watermarks, end-start)
-				for rows.Next() {
-					var number int32
-					var w domain.Watermarks
-					if scanErr := rows.Scan(&number, &w.LogStartOffset, &w.LogEndOffset, &w.SizeBytes); scanErr != nil {
-						_ = rows.Close()
-						return wrap(scanErr)
-					}
-					found[number] = w
-				}
-				if rowsErr := rows.Err(); rowsErr != nil {
-					_ = rows.Close()
-					return wrap(rowsErr)
-				}
-				_ = rows.Close()
-				for _, i := range at[start:end] {
-					w, ok := found[refs[i].Partition]
-					if !ok {
-						// The stream has the partition, and its
-						// file has no row for it.
-						out[i].Err = errors.New(errors.UnknownPartition, "partition %d of stream %q", refs[i].Partition, name)
-						continue
-					}
-					out[i].Watermarks = w
-				}
-			}
-			return nil
-		})
-		done()
-		if err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
+	return b.watermarksOf(ctx, refs)
 }
 
 // offsetFound is a record that was looked up, if there is one.
