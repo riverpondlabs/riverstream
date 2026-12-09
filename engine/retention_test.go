@@ -38,9 +38,12 @@ func keyedBy(prefix string, n int) *record.Batch {
 
 // partitionRead reads a partition of a stream from an offset and returns what
 // came of the read, an error included.
-func partitionRead(ctx context.Context, e *Engine, stream string, partition int32, offset int64) FetchedPartition {
+func partitionRead(ctx context.Context, t *testing.T, e *Engine, stream string, partition int32, offset int64) readPartition {
+	t.Helper()
 	req := FetchRequest{Streams: []FetchStream{{Name: stream, Partitions: []FetchPartition{{Partition: partition, Offset: offset, MaxBytes: 1 << 20}}}}}
-	return e.Fetch(ctx, req)[0].Partitions[0]
+	got := e.Fetch(ctx, req)
+	defer got.Close()
+	return readAll(ctx, t, got.Streams[0].Partitions[0])
 }
 
 // keys returns the keys of records, as strings.
@@ -183,6 +186,124 @@ func TestRetentionBySize(t *testing.T) {
 	}
 }
 
+// Retention does not take what a read still has to give. A read keeps the
+// batch it is at, from where that batch starts: what lies before the batch
+// goes as it would, and the rest once the read is closed.
+func TestRetentionWaitsForAReadThatHasRecordsToGive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		e, _ := newEngine(t, Config{})
+		now := time.Now()
+		ago := func(d time.Duration) *record.Batch { return stamped(now.Add(-d).UnixMilli(), "k", "v") }
+		batch := one("k", "v").Size()
+		create(ctx, t, e, "by-time", 1, map[string]string{"retention.ms": "60000"})
+		// The first two records have expired, and the third is young.
+		produce(ctx, t, e, "by-time", 0, ago(2*time.Minute), ago(100*time.Second), ago(time.Second))
+		// A size limit of one record leaves two of the three to go.
+		create(ctx, t, e, "by-size", 1, map[string]string{"retention.ms": "-1", "retention.bytes": strconv.Itoa(batch)})
+		produce(ctx, t, e, "by-size", 0, one("a", "1"), one("b", "2"), one("c", "3"))
+		create(ctx, t, e, "whole", 1, map[string]string{"retention.ms": "-1", "retention.bytes": strconv.Itoa(2 * batch)})
+		produce(ctx, t, e, "whole", 0, one("a", "1"), one("b", "2"), one("c", "3"))
+
+		// One read has the second record of a log to give, and what comes
+		// after it; another has all there is of one.
+		byTime := e.Fetch(ctx, readFrom("by-time", 0, 1))
+		defer byTime.Close()
+		bySize := e.Fetch(ctx, readFrom("by-size", 0, 1))
+		defer bySize.Close()
+		whole := e.Fetch(ctx, readFrom("whole", 0, 0))
+		defer whole.Close()
+		sweep := func(t *testing.T) {
+			t.Helper()
+			if err := e.SweepRetention(ctx); err != nil {
+				t.Fatalf("SweepRetention: %v", err)
+			}
+		}
+
+		sweep(t)
+		// What lies before the batch a read is at has gone. The batch
+		// stays, expired or over the limit as it is.
+		if start, end := watermarks(ctx, t, e, "by-time", 0); start != 1 || end != 3 {
+			t.Errorf("by time, the log runs from %d to %d, want 1 to 3", start, end)
+		}
+		if start, end := watermarks(ctx, t, e, "by-size", 0); start != 1 || end != 3 {
+			t.Errorf("by size, the log runs from %d to %d, want 1 to 3", start, end)
+		}
+		if start, end := watermarks(ctx, t, e, "whole", 0); start != 0 || end != 3 {
+			t.Errorf("a log a read has all of to give runs from %d to %d, want 0 to 3", start, end)
+		}
+		// And the reads give what they planned.
+		checkBatches(t, "the read by time", readAll(ctx, t, byTime.Streams[0].Partitions[0]), []int64{1, 2})
+		checkBatches(t, "the read by size", readAll(ctx, t, bySize.Streams[0].Partitions[0]), []int64{1, 2})
+		checkBatches(t, "the read of the whole log", readAll(ctx, t, whole.Streams[0].Partitions[0]), []int64{0, 1, 2})
+
+		byTime.Close()
+		bySize.Close()
+		whole.Close()
+		sweep(t)
+		if start, end := watermarks(ctx, t, e, "by-time", 0); start != 2 || end != 3 {
+			t.Errorf("by time, the log runs from %d to %d once the read is closed, want 2 to 3", start, end)
+		}
+		if start, end := watermarks(ctx, t, e, "by-size", 0); start != 2 || end != 3 {
+			t.Errorf("by size, the log runs from %d to %d once the read is closed, want 2 to 3", start, end)
+		}
+		if start, end := watermarks(ctx, t, e, "whole", 0); start != 1 || end != 3 {
+			t.Errorf("the log a read had all of to give runs from %d to %d once the read is closed, want 1 to 3", start, end)
+		}
+	})
+}
+
+// Compaction, like retention, leaves what a read still has to give as it is.
+// It rewrites what lies before the batch the read is at, and the rest at the
+// next pass once the read is closed.
+func TestCompactionWaitsForAReadThatHasRecordsToGive(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+	create(ctx, t, e, "compact", 1, map[string]string{"cleanup.policy": "compact"})
+	produce(ctx, t, e, "compact", 0,
+		keyed(2),        // 0: k0=v0, 1: k1=v1
+		keyed(2),        // 2: k0=v0 again, 3: k1=v1 again
+		tombstone("k1"), // 4: removes k1
+		// 5 and 6: the active batch, with keys of its own.
+		mustBuild(record.NewBuilder().Add(0, 0, []byte("k2"), []byte("v2"), nil).Add(1, 0, []byte("k3"), []byte("v3"), nil), 0, 1000),
+	)
+	sweep := func(t *testing.T) {
+		t.Helper()
+		if err := e.SweepRetention(ctx); err != nil {
+			t.Fatalf("SweepRetention: %v", err)
+		}
+	}
+
+	// A read has the record at 3 to give, which is in the batch at 2.
+	got := e.Fetch(ctx, readFrom("compact", 0, 3))
+	defer got.Close()
+
+	// The batch before the read's has nothing anyone wants, and goes. The
+	// read's batch has k1's old value, which would go too: it stays.
+	sweep(t)
+	if start, end := watermarks(ctx, t, e, "compact", 0); start != 2 || end != 7 {
+		t.Fatalf("after compaction the log runs from %d to %d, want 2 to 7", start, end)
+	}
+	sweep(t)
+	if start, end := watermarks(ctx, t, e, "compact", 0); start != 2 || end != 7 {
+		t.Errorf("a second pass under the read moved the log to run from %d to %d, want 2 to 7 still", start, end)
+	}
+	// The read gives the batch it planned, whole.
+	b, err := got.Streams[0].Partitions[0].Batches().Next(ctx)
+	if err != nil || b.BaseOffset() != 2 || b.LastOffset() != 3 {
+		t.Fatalf("the read gives %+v, err %v; want the batch from 2 to 3", b, err)
+	}
+
+	// Once the read is closed, the next pass finishes what the one under
+	// it left: as much as a compaction with no read under it leaves.
+	got.Close()
+	sweep(t)
+	records, _ := read(ctx, t, e, "compact", 0, 2)
+	if got, want := offsets(records), []int64{2, 4, 5, 6}; !equalInts(got, want) {
+		t.Errorf("after the read is closed the records are at %v, want %v", got, want)
+	}
+}
+
 func TestCompaction(t *testing.T) {
 	ctx := context.Background()
 	e, _ := newEngine(t, Config{})
@@ -217,7 +338,7 @@ func TestCompaction(t *testing.T) {
 	if got := records[1].Value; got != nil {
 		t.Errorf("the tombstone came back with a value %q", got)
 	}
-	if below := partitionRead(ctx, e, "compact", 0, 0); !stderrors.Is(below.Err, errors.OffsetOutOfRange) {
+	if below := partitionRead(ctx, t, e, "compact", 0, 0); !stderrors.Is(below.Err, errors.OffsetOutOfRange) {
 		t.Errorf("a read from 0 gives %v, want OffsetOutOfRange: the log starts at 2", below.Err)
 	}
 

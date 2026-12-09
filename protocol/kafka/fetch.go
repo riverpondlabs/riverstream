@@ -33,9 +33,10 @@ func (s *Server) fetch(r *request, q *kmsg.FetchRequest) (*kmsg.FetchResponse, e
 		}
 	}
 	fetched := s.engine.Fetch(r.ctx, req)
+	defer fetched.Close()
 
 	resp := kmsg.NewFetchResponse()
-	for i, stream := range fetched {
+	for i, stream := range fetched.Streams {
 		out := kmsg.FetchResponseTopic{Topic: q.Topics[i].Topic}
 		for _, read := range stream.Partitions {
 			// A partition that could not be read gives what watermarks
@@ -45,18 +46,24 @@ func (s *Server) fetch(r *request, q *kmsg.FetchRequest) (*kmsg.FetchResponse, e
 				entry.ErrorCode = int16(codeOf(read.Err))
 			}
 			entry.HighWatermark, entry.LastStableOffset, entry.LogStartOffset = read.LogEndOffset, read.LastStableOffset, read.LogStartOffset
-			if q.Version < 4 {
-				// A consumer before version 4 reads message sets, which
-				// the batches are written back as, in the message
-				// format its version reads.
-				sets, err := record.AppendMessageSets(nil, read.Batches, messageFormatOf(q.Version))
+			if reader := read.Batches(); reader != nil {
+				batches, err := reader.ReadAll(r.ctx)
 				if err != nil {
 					return nil, fmt.Errorf("kafka: a fetch in version %d: %w", q.Version, err)
 				}
-				entry.RecordBatches = sets
-			} else {
-				for _, b := range read.Batches {
-					entry.RecordBatches = append(entry.RecordBatches, b.Bytes()...)
+				if q.Version < 4 {
+					// A consumer before version 4 reads message sets,
+					// which the batches are written back as, in the
+					// message format its version reads.
+					sets, err := record.AppendMessageSets(nil, batches, messageFormatOf(q.Version))
+					if err != nil {
+						return nil, fmt.Errorf("kafka: a fetch in version %d: %w", q.Version, err)
+					}
+					entry.RecordBatches = sets
+				} else {
+					for _, b := range batches {
+						entry.RecordBatches = append(entry.RecordBatches, b.Bytes()...)
+					}
 				}
 			}
 			// A partition that gives back nothing carries an empty
@@ -75,8 +82,8 @@ func (s *Server) fetch(r *request, q *kmsg.FetchRequest) (*kmsg.FetchResponse, e
 
 // messageFormatOf is the message format a fetch request's version reads: a
 // consumer in version 0 reads the messages of the first format, which carry
-// no timestamp, and one in the three versions after reads the messages of
-// the second.
+// no timestamp, and one in the three versions after reads the messages of the
+// second.
 func messageFormatOf(version int16) byte {
 	if version == 0 {
 		return 0

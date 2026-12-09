@@ -3,7 +3,10 @@ package engine
 import (
 	"context"
 	stderrors "errors"
+	"io"
+	"runtime"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -16,13 +19,39 @@ import (
 	"github.com/riverpondlabs/riverstream/store/mem"
 )
 
+// readPartition is what a test reads of a fetched partition: the partition,
+// and every batch it had to give, had at once.
+type readPartition struct {
+	FetchedPartition
+	Batches []*record.Batch
+}
+
+// readAll has every batch a fetched partition has to give, before the read
+// that gave them is closed.
+func readAll(ctx context.Context, t *testing.T, p FetchedPartition) readPartition {
+	t.Helper()
+	out := readPartition{FetchedPartition: p}
+	if r := p.Batches(); r != nil {
+		batches, err := r.ReadAll(ctx)
+		if err != nil {
+			t.Fatalf("batches of partition %d: %v", p.Partition, err)
+		}
+		out.Batches = batches
+	}
+	return out
+}
+
 // fetch reads without waiting and returns every partition that was asked
 // for, stream by stream.
-func fetch(ctx context.Context, t *testing.T, e *Engine, req FetchRequest) []FetchedPartition {
+func fetch(ctx context.Context, t *testing.T, e *Engine, req FetchRequest) []readPartition {
 	t.Helper()
-	var out []FetchedPartition
-	for _, s := range e.Fetch(ctx, req) {
-		out = append(out, s.Partitions...)
+	got := e.Fetch(ctx, req)
+	defer got.Close()
+	var out []readPartition
+	for _, s := range got.Streams {
+		for _, p := range s.Partitions {
+			out = append(out, readAll(ctx, t, p))
+		}
 	}
 	return out
 }
@@ -35,6 +64,12 @@ func readOrders(offsets ...int64) FetchRequest {
 		partitions = append(partitions, FetchPartition{Partition: int32(i), Offset: offset, MaxBytes: 1 << 20})
 	}
 	return FetchRequest{MaxBytes: 1 << 20, Streams: []FetchStream{{Name: "orders", Partitions: partitions}}}
+}
+
+// readFrom is a read of one partition of a stream from an offset, with all
+// the room it could want.
+func readFrom(stream string, partition int32, offset int64) FetchRequest {
+	return FetchRequest{Streams: []FetchStream{{Name: stream, Partitions: []FetchPartition{{Partition: partition, Offset: offset, MaxBytes: 1 << 20}}}}}
 }
 
 // appendOne appends one record to a partition of a stream, and fails the test
@@ -52,7 +87,7 @@ func appendRecord(ctx context.Context, e *Engine, stream string, partition int32
 }
 
 // batchOffsets returns the base offset of every batch read.
-func batchOffsets(p FetchedPartition) []int64 {
+func batchOffsets(p readPartition) []int64 {
 	var out []int64
 	for _, b := range p.Batches {
 		out = append(out, b.BaseOffset())
@@ -62,7 +97,7 @@ func batchOffsets(p FetchedPartition) []int64 {
 
 // checkBatches fails unless a partition was read without error and holds
 // batches at the offsets wanted.
-func checkBatches(t *testing.T, what string, got FetchedPartition, want []int64) {
+func checkBatches(t *testing.T, what string, got readPartition, want []int64) {
 	t.Helper()
 	if got.Err != nil || !slices.Equal(batchOffsets(got), want) {
 		t.Errorf("%s: batches at %v, err %v; want %v", what, batchOffsets(got), got.Err, want)
@@ -213,14 +248,19 @@ type countingStore struct {
 	reads         atomic.Int64
 	bytes         atomic.Int64
 	extents, look atomic.Int64
+	// most is the largest amount of records one Read returned.
+	most atomic.Int64
 }
 
 func (s *countingStore) Read(ctx context.Context, ref domain.PartitionRef, offset int64, limit domain.ReadLimit) (domain.PartitionData, error) {
 	s.reads.Add(1)
 	data, err := s.Store.Read(ctx, ref, offset, limit)
+	var size int64
 	for _, b := range data.Batches {
-		s.bytes.Add(int64(b.Size()))
+		size += int64(b.Size())
 	}
+	s.bytes.Add(size)
+	s.most.Store(max(s.most.Load(), size))
 	return data, err
 }
 
@@ -323,17 +363,17 @@ func TestFetchReportsAPartitionItCannotRead(t *testing.T) {
 	e, _ := newEngine(t, Config{})
 	create(ctx, t, e, "orders", 1, nil)
 
-	results := e.Fetch(ctx, FetchRequest{Streams: []FetchStream{
+	results := fetch(ctx, t, e, FetchRequest{Streams: []FetchStream{
 		{Name: "orders", Partitions: []FetchPartition{{Partition: 0, Offset: 0}, {Partition: 7, Offset: 0}}},
 		{Name: "missing", Partitions: []FetchPartition{{Partition: 0, Offset: 0}}},
 	}})
-	if p := results[0].Partitions[0]; p.Err != nil || p.LogEndOffset != 0 {
+	if p := results[0]; p.Err != nil || p.LogEndOffset != 0 {
 		t.Errorf("partition 0 = %+v, err %v; want an empty, healthy partition", p, p.Err)
 	}
-	if p := results[0].Partitions[1]; !stderrors.Is(p.Err, errors.UnknownPartition) {
+	if p := results[1]; !stderrors.Is(p.Err, errors.UnknownPartition) {
 		t.Errorf("a missing partition: err = %v, want UnknownPartition", p.Err)
 	}
-	if p := results[1].Partitions[0]; !stderrors.Is(p.Err, errors.UnknownStream) {
+	if p := results[2]; !stderrors.Is(p.Err, errors.UnknownStream) {
 		t.Errorf("a missing stream: err = %v, want UnknownStream", p.Err)
 	}
 }
@@ -481,4 +521,255 @@ func TestFetchReturnsAtOnceWhenAPartitionCannotBeRead(t *testing.T) {
 			t.Errorf("the read returned %+v and %+v", got[0], got[1])
 		}
 	})
+}
+
+// A read has the records it has to give from the log a window at a time, as
+// it gives them out. What it gives is the same wherever the seams between the
+// windows fall, and it has no more of the log in hand at once than a window.
+func TestFetchGivesTheSameAcrossWindows(t *testing.T) {
+	ctx := context.Background()
+	// Twenty batches of one record each, a byte or two different in size,
+	// so that the seams between the windows fall at different places in
+	// them.
+	const batches = 20
+	makeLog := func(t *testing.T, e *Engine) {
+		t.Helper()
+		create(ctx, t, e, "orders", 2, nil)
+		for i := range batches {
+			appendOne(ctx, t, e, "orders", 0, "k", strconv.Itoa(i))
+			appendOne(ctx, t, e, "orders", 1, "k", strconv.Itoa(i))
+		}
+	}
+	want := make([]int64, batches)
+	for i := range want {
+		want[i] = int64(i)
+	}
+
+	// The answer read a window at a time is the answer read at once.
+	whole0, _ := newEngine(t, Config{})
+	makeLog(t, whole0)
+	atOnce := fetch(ctx, t, whole0, readOrders(0, 0))
+	batch := one("k", "0").Size()
+	for _, c := range []struct {
+		name   string
+		window int
+	}{
+		{"a byte, which is less than a batch", 1},
+		{"a byte short of a batch", batch - 1},
+		{"a byte past a batch", batch + 1},
+		{"three batches", 3 * batch},
+		{"five batches and a seam", 5*batch + 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := &countingStore{Store: mem.New()}
+			e, err := New(Config{}, s)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			defer func(was int) { fetchWindow = was }(fetchWindow)
+			fetchWindow = c.window
+			makeLog(t, e)
+
+			got := e.Fetch(ctx, readOrders(0, 0))
+			defer got.Close()
+			whole, reads := 0, 0
+			for i := range got.Streams {
+				p := &got.Streams[i].Partitions[0]
+				// The first partition is had a batch at a time, and
+				// the second a window at a time.
+				had := readPartition{FetchedPartition: *p}
+				if i == 0 {
+					had = readAll(ctx, t, *p)
+				} else {
+					r := p.Batches()
+					for {
+						window, err := r.NextWindow(ctx)
+						if err == io.EOF {
+							break
+						}
+						if err != nil {
+							t.Fatalf("a window of partition %d: %v", i, err)
+						}
+						had.Batches = append(had.Batches, window...)
+					}
+				}
+				checkBatches(t, "partition", had, want)
+				var sizes []int
+				for _, b := range atOnce[i].Batches {
+					sizes = append(sizes, b.Size())
+				}
+				if p.Bytes != sum(sizes) {
+					t.Errorf("the partition says it gives %d bytes, want %d", p.Bytes, sum(sizes))
+				}
+				whole += p.Bytes
+				reads += windows(sizes, c.window)
+			}
+			if s.bytes.Load() != int64(whole) {
+				t.Errorf("the read had %d bytes of the log to give %d", s.bytes.Load(), whole)
+			}
+			if s.reads.Load() != int64(reads) {
+				t.Errorf("the read had the log %d times, want %d windows", s.reads.Load(), reads)
+			}
+			if s.most.Load() > int64(max(c.window, batch+2)) {
+				t.Errorf("the read had %d bytes of the log in hand at once, want a window of %d at the most", s.most.Load(), c.window)
+			}
+		})
+	}
+}
+
+// windows is how many reads of window bytes at the most give the batches of
+// the sizes, the first batch of a read whole however large it is.
+func windows(sizes []int, window int) int {
+	n, size := 0, 0
+	for _, s := range sizes {
+		if size > 0 && size+s > window {
+			n, size = n+1, 0
+		}
+		size += s
+	}
+	if size > 0 {
+		n++
+	}
+	return n
+}
+
+func sum(ints []int) int {
+	var n int
+	for _, i := range ints {
+		n += i
+	}
+	return n
+}
+
+// What a read has to give is kept where it is from before it is planned until
+// the read is closed: no longer, and not for a partition with nothing to give.
+func TestAReadHoldsWhatItHasToGiveUntilItIsClosed(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+	create(ctx, t, e, "orders", 3, nil)
+	appendOne(ctx, t, e, "orders", 0, "a", "1")
+	produce(ctx, t, e, "orders", 1, one("b", "2"), one("c", "3"))
+	held := func(p int32) (int64, bool) {
+		return e.fetches.lowest(domain.PartitionRef{Stream: "orders", Partition: p})
+	}
+
+	// Partition 0 is asked from its log end, and 2 holds nothing: neither
+	// keeps anything. A read from inside partition 1's log keeps it, from
+	// the offset it is at.
+	got := e.Fetch(ctx, readOrders(1, 1, 0))
+	if at, ok := held(1); !ok || at != 1 {
+		t.Errorf("a read with a batch to give holds partition 1 at %d (held: %t), want at 1", at, ok)
+	}
+	for _, p := range []int32{0, 2} {
+		if at, ok := held(p); ok {
+			t.Errorf("a partition with nothing to give is held at %d", at)
+		}
+	}
+	got.Close()
+	got.Close()
+	if at, ok := held(1); ok {
+		t.Errorf("a closed read still holds partition 1 at %d", at)
+	}
+
+	// A partition the read had no room for gives nothing, and so keeps
+	// nothing.
+	req := readOrders(0, 0)
+	req.MaxBytes = 1
+	got = e.Fetch(ctx, req)
+	if at, ok := held(0); !ok || at != 0 {
+		t.Errorf("the partition that gives its first batch holds it at %d (held: %t), want at 0", at, ok)
+	}
+	if at, ok := held(1); ok {
+		t.Errorf("a partition left out for want of room keeps its records at %d", at)
+	}
+	got.Close()
+
+	// An answer dropped without being closed does not keep its records
+	// for good.
+	func() { _ = e.Fetch(ctx, readOrders(0)) }()
+	for range 1000 {
+		runtime.GC()
+		if _, ok := held(0); !ok {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Errorf("an answer that was dropped still keeps its records")
+}
+
+// A read that waits for records plans again at every wake. What a round
+// planned is kept while the read waits on it, and let go when the next round
+// has planned again: what is kept at the end is what the last round has to
+// give, once.
+func TestAReadThatWaitsKeepsWhatItsLastRoundPlanned(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		e, _ := newEngine(t, Config{})
+		create(ctx, t, e, "orders", 1, nil)
+		appendOne(ctx, t, e, "orders", 0, "a", "1")
+		ref := domain.PartitionRef{Stream: "orders", Partition: 0}
+		held := func() (int64, bool) { return e.fetches.lowest(ref) }
+
+		size := one("a", "1").Size()
+		req := readOrders(0)
+		req.MaxWait, req.MinBytes = 10*time.Second, int32(3*size)
+		done := make(chan *Fetched, 1)
+		go func() { done <- e.Fetch(ctx, req) }()
+		synctest.Wait()
+		if at, ok := held(); !ok || at != 0 {
+			t.Fatalf("a read waiting on a round of one batch keeps partition at %d (kept: %t), want at 0", at, ok)
+		}
+		appendRecord(ctx, e, "orders", 0, "b", "2")
+		synctest.Wait()
+		if at, ok := held(); !ok || at != 0 {
+			t.Fatalf("a read waiting on a round of two batches keeps partition at %d (kept: %t), want at 0", at, ok)
+		}
+		appendRecord(ctx, e, "orders", 0, "c", "3")
+		synctest.Wait()
+		got := <-done
+		defer got.Close()
+		checkBatches(t, "the read", readAll(ctx, t, got.Streams[0].Partitions[0]), []int64{0, 1, 2})
+		if n := len(e.fetches.at[ref]); n != 1 {
+			t.Errorf("the read keeps partition 0 %d times over, want once", n)
+		}
+		got.Close()
+		if at, ok := held(); ok {
+			t.Errorf("a closed read still keeps partition 0 at %d", at)
+		}
+	})
+}
+
+// What a read has to give is kept where it is, so only an explicit deletion
+// changes the log under a read. A read whose log is not as it planned fails,
+// rather than give other than what it worked out to.
+func TestAReadFailsWhenTheLogIsChangedUnderIt(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+	create(ctx, t, e, "orders", 2, nil)
+	produce(ctx, t, e, "orders", 0, one("a", "1"), one("b", "2"), one("c", "3"))
+	produce(ctx, t, e, "orders", 1, one("d", "1"), one("e", "2"), one("f", "3"))
+	got := e.Fetch(ctx, readOrders(0, 0))
+	defer got.Close()
+
+	// Deleted from under the read: nothing is where it planned.
+	if _, err := e.store.Truncate(ctx, domain.PartitionRef{Stream: "orders", Partition: 0}, 3); err != nil {
+		t.Fatalf("Truncate: %v", err)
+	}
+	if _, err := got.Streams[0].Partitions[0].Batches().Next(ctx); !stderrors.Is(err, errors.OffsetOutOfRange) {
+		t.Errorf("a read whose records were deleted from under it gives err %v, want OffsetOutOfRange", err)
+	}
+
+	// Rewritten under the read: what is there adds up to other than what
+	// was planned.
+	b := record.NewBuilder().Add(0, 0, []byte("a"), []byte("a much longer value"), nil).Add(1, 0, []byte("b"), []byte("2"), nil).Add(2, 0, []byte("c"), []byte("3"), nil)
+	if err := e.store.Replace(ctx, domain.PartitionRef{Stream: "orders", Partition: 1}, 0, 3, []*record.Batch{mustBuild(b, 0, 1000)}); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+	err := error(nil)
+	for r := got.Streams[0].Partitions[1].Batches(); err == nil; {
+		_, err = r.Next(ctx)
+	}
+	if !stderrors.Is(err, errors.Conflict) {
+		t.Errorf("a read whose records were rewritten from under it gives err %v, want Conflict", err)
+	}
 }

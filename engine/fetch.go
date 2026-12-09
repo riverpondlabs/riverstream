@@ -2,12 +2,16 @@ package engine
 
 import (
 	"context"
+	"io"
 	"math"
 	"reflect"
+	"runtime"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/domain"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 )
 
@@ -54,6 +58,30 @@ type FetchRequest struct {
 	Streams []FetchStream
 }
 
+// Fetched is a read's answer: where every partition asked for is in its log,
+// and the records it is to give, which are read from the log as they are given
+// out, a window at a time, and not all at once. What a partition still has to
+// give is kept where it is, out of retention's way, until Close.
+type Fetched struct {
+	// Streams are what was read, in the order it was asked for.
+	Streams []FetchedStream
+	// engine is whose log the records are read from as they are given.
+	engine *Engine
+	// holds are where there are records still to give, one a partition.
+	holds []fetchHold
+}
+
+// Close lets go of what the read kept. The records a partition had left to
+// give are no longer kept where they are: a reader that goes on after Close
+// may find them gone, and fails.
+func (f *Fetched) Close() {
+	holds := f.holds
+	f.holds = nil
+	for _, hold := range holds {
+		f.engine.fetches.letGo(hold)
+	}
+}
+
 // FetchedPartition is what was read from a partition.
 type FetchedPartition struct {
 	// Partition is the partition's number.
@@ -61,8 +89,10 @@ type FetchedPartition struct {
 	// Err is why the partition could not be read, such as that the offset
 	// is outside its log.
 	Err error
-	// Batches are the records read, in offset order, or empty.
-	Batches []*record.Batch
+	// Bytes is the encoded size of the records the partition gives, which
+	// Batches gives in offset order. It is zero when the partition gives
+	// none: there was nothing at the offset, or no room left for it.
+	Bytes int
 	// LogStartOffset is the partition's lowest offset still in its log,
 	// and LogEndOffset the offset the partition's next record will take,
 	// which is how far the reader can be before it has everything. A
@@ -74,6 +104,23 @@ type FetchedPartition struct {
 	// which a reader that wants only committed records reads up to.
 	// Streams have no records in doubt, so it is the log end offset.
 	LastStableOffset int64
+	// plan is where in the log the records to give are, when there are any.
+	plan *fetchPlan
+}
+
+// Batches returns a reader over the records the partition gives, in offset
+// order, or nil where it gives none. The reader has the records from the log
+// a window at a time as they are asked for, so that it holds a window's at
+// most. It is to be read before the Fetched's Close.
+//
+// The context the reader is given is its own, and is to be one that has not
+// ended: a fetch returns when its context ends, with what it had worked out
+// to give, which is read from the log as every answer is.
+func (p *FetchedPartition) Batches() *BatchReader {
+	if p.plan == nil {
+		return nil
+	}
+	return &BatchReader{plan: p.plan, offset: p.plan.from}
 }
 
 // FetchedStream is what was read from a stream.
@@ -85,19 +132,141 @@ type FetchedStream struct {
 	Partitions []FetchedPartition
 }
 
+// fetchWindow is how much of a partition's records is had from the log at a
+// time as a read gives them out. It is a variable so that a test can shrink
+// the window and exercise the seams between the windows.
+var fetchWindow = 1 << 20
+
+// fetchPlan is what one partition is to give: the batches from the one that
+// holds from, up to the one before to, which is another read's.
+type fetchPlan struct {
+	engine   *Engine
+	ref      domain.PartitionRef
+	from, to int64
+	// bytes is what the batches of the plan add up to, as they were when
+	// the plan was made.
+	bytes int
+}
+
+// BatchReader gives the batches of a fetch plan in offset order, having each
+// window of them from the log as it comes to it.
+type BatchReader struct {
+	plan *fetchPlan
+	// offset is where the next window is had from: always the start of a
+	// batch, but for the first, which the read starts inside.
+	offset int64
+	// batches are those had and not given yet, and given how many bytes
+	// were given so far.
+	batches []*record.Batch
+	given   int
+}
+
+// Next returns the next batch of the plan, and io.EOF once they are all
+// given. It fails with errors.OffsetOutOfRange where the log no longer
+// reaches the plan, as after a deletion, and with errors.Conflict where the
+// log is not as the plan was made of it.
+func (r *BatchReader) Next(ctx context.Context) (*record.Batch, error) {
+	if len(r.batches) == 0 {
+		if err := r.load(ctx); err != nil {
+			return nil, err
+		}
+	}
+	b := r.batches[0]
+	r.batches = r.batches[1:]
+	r.offset, r.given = b.LastOffset()+1, r.given+b.Size()
+	return b, nil
+}
+
+// NextWindow returns the next window of the plan's batches, which together
+// are a window of the log at the most, and io.EOF once they are all given. A
+// caller that makes something else of the records has them of a window at a
+// time, as one that gives the batches as they are has them one at a time. It
+// fails as Next does.
+func (r *BatchReader) NextWindow(ctx context.Context) ([]*record.Batch, error) {
+	if len(r.batches) == 0 {
+		if err := r.load(ctx); err != nil {
+			return nil, err
+		}
+	}
+	window := r.batches
+	r.batches = nil
+	r.offset = window[len(window)-1].LastOffset() + 1
+	for _, b := range window {
+		r.given += b.Size()
+	}
+	return window, nil
+}
+
+// load has the next window of the plan from the log, unless the one in hand
+// still has batches to give, and ends with io.EOF once the plan is given.
+func (r *BatchReader) load(ctx context.Context) error {
+	if len(r.batches) > 0 {
+		return nil
+	}
+	if r.offset >= r.plan.to {
+		if r.given != r.plan.bytes {
+			return errLogChanged(r.plan)
+		}
+		return io.EOF
+	}
+	// The last window is read for what is left of the plan and no more:
+	// what the plan has to give is known to the byte.
+	data, err := r.plan.engine.store.Read(ctx, r.plan.ref, r.offset, domain.ReadLimit{MaxBytes: min(fetchWindow, r.plan.bytes-r.given), MinOneBatch: true})
+	if err != nil {
+		return err
+	}
+	// A window may reach past the plan: what lies at its end or after is
+	// not this read's to give.
+	r.batches = data.Batches
+	for i, b := range data.Batches {
+		if b.BaseOffset() >= r.plan.to {
+			r.batches = data.Batches[:i]
+			break
+		}
+	}
+	if len(r.batches) == 0 {
+		return errLogChanged(r.plan)
+	}
+	return nil
+}
+
+// ReadAll returns every batch of the plan, for a caller that takes the whole
+// of it in hand anyway.
+func (r *BatchReader) ReadAll(ctx context.Context) ([]*record.Batch, error) {
+	var out []*record.Batch
+	for {
+		b, err := r.Next(ctx)
+		if err == io.EOF {
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+}
+
+// errLogChanged reports a partition's log that is not as a read planned it.
+func errLogChanged(plan *fetchPlan) error {
+	return errors.New(errors.Conflict, "the log of %s/%d is not as a read planned it", plan.ref.Stream, plan.ref.Partition)
+}
+
 // Fetch reads every partition asked for and returns what there is, waiting
 // for records to arrive when there are not enough of them yet.
 //
 // The read returns as soon as the partitions hold MinBytes between them, or
 // a partition cannot be read, or MaxWait has passed. A read that asks for no
 // wait is one look. When the context ends, the read returns what it has.
-func (e *Engine) Fetch(ctx context.Context, req FetchRequest) []FetchedStream {
-	out := make([]FetchedStream, len(req.Streams))
+//
+// The records the answer has to give are read from the log as they are given
+// out, and are kept where they are until the answer is closed.
+func (e *Engine) Fetch(ctx context.Context, req FetchRequest) *Fetched {
+	out := &Fetched{engine: e, Streams: make([]FetchedStream, len(req.Streams))}
 	var refs []domain.PartitionRef
 	for i, s := range req.Streams {
-		out[i] = FetchedStream{Name: s.Name, Partitions: make([]FetchedPartition, len(s.Partitions))}
+		out.Streams[i] = FetchedStream{Name: s.Name, Partitions: make([]FetchedPartition, len(s.Partitions))}
 		for j, p := range s.Partitions {
-			out[i].Partitions[j] = FetchedPartition{Partition: p.Partition}
+			out.Streams[i].Partitions[j] = FetchedPartition{Partition: p.Partition}
 			refs = append(refs, domain.PartitionRef{Stream: s.Name, Partition: p.Partition})
 		}
 	}
@@ -138,12 +307,46 @@ func (e *Engine) Fetch(ctx context.Context, req FetchRequest) []FetchedStream {
 			waits[i] = ch
 			release = append(release, give)
 		}
-		if e.fetchRound(ctx, req, out, budget) || !time.Now().Before(deadline) {
-			return out
+		// What a round planned to give is kept where it is while the read
+		// may go on to another round, which plans again, and from then on
+		// until the answer is closed.
+		var keeps []fetchHold
+		done := e.fetchRound(ctx, req, out.Streams, budget, &keeps) || !time.Now().Before(deadline)
+		if !done {
+			waitFor(ctx, waits, deadline, e.done)
+			done = ctx.Err() != nil || e.isClosed()
 		}
-		if waitFor(ctx, waits, deadline, e.done); ctx.Err() != nil || e.isClosed() {
-			return out
+		if done {
+			return out.kept(keeps)
 		}
+		for _, hold := range keeps {
+			e.fetches.letGo(hold)
+		}
+	}
+}
+
+// kept gives the answer holds to let go of at its Close, and returns it.
+func (f *Fetched) kept(holds []fetchHold) *Fetched {
+	if len(holds) > 0 {
+		// An answer dropped without being closed is not to keep a log
+		// from being trimmed for good.
+		f.holds = holds
+		runtime.AddCleanup(f, fetchKeeps.release, fetchKeeps{engine: f.engine, holds: holds})
+	}
+	return f
+}
+
+// fetchKeeps is the holds of an answer, let go of when an answer dropped
+// without being closed is collected.
+type fetchKeeps struct {
+	engine *Engine
+	holds  []fetchHold
+}
+
+// release lets go of the holds.
+func (k fetchKeeps) release() {
+	for _, hold := range k.holds {
+		k.engine.fetches.letGo(hold)
 	}
 }
 
@@ -182,21 +385,14 @@ type fetchOutcome struct {
 	// extents is the first window of the partition's batches from the
 	// offset, had before what to read is worked out, and let go once it is.
 	extents []domain.BatchExtent
-	// bytes is what the round worked out to read of the partition, in the
-	// order it comes back. Nothing is read for a job with none.
-	bytes int
-	data  domain.PartitionData
-	err   error
-	// watermarks is where a partition that could not be read is, when that
-	// could be told.
-	watermarks domain.Watermarks
-	hasMarks   bool
+	err     error
 }
 
-// fetchRound reads every partition into out. It reports whether the read is
-// done: a partition could not be read, or the partitions hold as much as the
-// read waits for.
-func (e *Engine) fetchRound(ctx context.Context, req FetchRequest, out []FetchedStream, budget int32) bool {
+// fetchRound works out what every partition gives into out, and reports
+// whether the read is done: a partition could not be read, or the partitions
+// hold as much as the read waits for. What a partition is to give is appended
+// to keeps, which keeps it where it is until the read is done with it.
+func (e *Engine) fetchRound(ctx context.Context, req FetchRequest, out []FetchedStream, budget int32, keeps *[]fetchHold) bool {
 	var jobs []fetchJob
 	refs := make([]domain.PartitionRef, 0, len(req.Streams))
 	for i, s := range req.Streams {
@@ -220,8 +416,26 @@ func (e *Engine) fetchRound(ctx context.Context, req FetchRequest, out []Fetched
 		}
 		return true
 	}
+	// What there is to give is kept where it is from before it is planned
+	// until it has been given, so that the log does not change under the
+	// plan: retention would truncate it, and compaction rewrite it. The
+	// batch the offset is in is kept whole, from where it starts.
+	// held says of each job whether its records are kept where they are.
+	held := make([]bool, len(jobs))
+	letGo := func(k int) {
+		if held[k] {
+			e.fetches.letGo(fetchHold{jobs[k].ref, jobs[k].offset})
+			held[k] = false
+		}
+	}
+	for k, job := range jobs {
+		if mark := marks[k]; mark.Err == nil && job.offset != mark.Watermarks.LogEndOffset {
+			e.fetches.hold(fetchHold{job.ref, job.offset})
+			held[k] = true
+		}
+	}
 
-	// What is read is worked out first, from where each batch reaches and
+	// What is given is worked out first, from where each batch reaches and
 	// how large it is, which reads no record: a partition is read for the
 	// batches the round gives back and no more. Reading first and leaving
 	// out what did not fit afterwards read many times what a read returned,
@@ -248,102 +462,43 @@ func (e *Engine) fetchRound(ctx context.Context, req FetchRequest, out []Fetched
 	}
 	loading.Wait()
 
-	total, served := 0, false
+	total, served, failed := 0, false, false
 	for k, job := range jobs {
 		outcome, mark := &outcomes[k], marks[k]
+		fp := &out[job.i].Partitions[job.j]
+		// A partition that gives back nothing has its watermarks for
+		// its whole answer.
+		place := FetchedPartition{Partition: job.ref.Partition, LogStartOffset: mark.Watermarks.LogStartOffset, LogEndOffset: mark.Watermarks.LogEndOffset, LastStableOffset: mark.Watermarks.LogEndOffset}
+		size, end := 0, int64(0)
+		var planErr error
 		switch {
 		case mark.Err != nil:
-			outcome.err = mark.Err
-			continue
+			place = FetchedPartition{Partition: job.ref.Partition, Err: mark.Err, LogStartOffset: -1, LogEndOffset: -1, LastStableOffset: -1}
+			failed = true
 		case job.offset == mark.Watermarks.LogEndOffset:
-			continue
-		}
-		var size int
-		var planErr error
-		if outcome.err != nil {
+		case outcome.err != nil:
 			planErr = outcome.err
-		} else {
-			size, planErr = e.planRead(ctx, job, outcome.extents, int(budget), total, served)
+		default:
+			size, end, planErr = e.planRead(ctx, job, outcome.extents, int(budget), total, served)
 		}
 		outcome.extents = nil
 		if planErr != nil {
 			// The log could not be told of, or the offset is outside
 			// it. The partition still says where it is.
-			outcome.err, outcome.watermarks, outcome.hasMarks = planErr, mark.Watermarks, true
-			continue
-		}
-		outcome.bytes = size
-		total += size
-		served = served || size > 0
-	}
-	// Then each partition is read for what was worked out, the first batch
-	// of a partition's read included however large it is.
-	var wg sync.WaitGroup
-	room := make(chan struct{}, maxParallelReads)
-	for k, job := range jobs {
-		if outcomes[k].bytes == 0 {
-			continue
-		}
-		wg.Add(1)
-		room <- struct{}{}
-		go func(k int, job fetchJob) {
-			defer wg.Done()
-			defer func() { <-room }()
-			outcome := &outcomes[k]
-			// A byte past what was worked out: the batches planned fit
-			// under it, and the one after them does not.
-			outcome.data, outcome.err = e.store.Read(ctx, job.ref, job.offset, domain.ReadLimit{MaxBytes: outcome.bytes + 1, MinOneBatch: true})
-			if outcome.err != nil {
-				w, werr := e.store.Watermarks(ctx, job.ref)
-				outcome.watermarks, outcome.hasMarks = w, werr == nil
-			}
-		}(k, job)
-	}
-	wg.Wait()
-
-	// The first batch comes back however much it holds, so that a reader
-	// always makes progress. Every batch after it, of its partition or of
-	// another, comes back only while it fits in what is left of the budget.
-	// What was worked out gives the same, unless the log changed under it;
-	// what comes back is counted again as it is given out.
-	total, served = 0, false
-	failed := false
-	for k, job := range jobs {
-		fp := &out[job.i].Partitions[job.j]
-		outcome := outcomes[k]
-		switch {
-		case outcome.err != nil:
-			// A partition that cannot be read at the offset asked
-			// for still has watermarks to give when it is there:
-			// they tell a reader whose offset was out of range
-			// where the log is. One that is not there has none.
-			*fp = FetchedPartition{Partition: job.ref.Partition, Err: outcome.err, LogStartOffset: -1, LogEndOffset: -1, LastStableOffset: -1}
-			if outcome.hasMarks {
-				w := outcome.watermarks
-				fp.LogStartOffset, fp.LogEndOffset, fp.LastStableOffset = w.LogStartOffset, w.LogEndOffset, w.LogEndOffset
-			}
+			place = FetchedPartition{Partition: job.ref.Partition, Err: planErr, LogStartOffset: mark.Watermarks.LogStartOffset, LogEndOffset: mark.Watermarks.LogEndOffset, LastStableOffset: mark.Watermarks.LogEndOffset}
 			failed = true
-		case outcome.bytes == 0:
-			// Nothing to read, or no room left for it: the watermarks
-			// are the answer.
-			w := marks[k].Watermarks
-			*fp = FetchedPartition{Partition: job.ref.Partition, LogStartOffset: w.LogStartOffset, LogEndOffset: w.LogEndOffset, LastStableOffset: w.LogEndOffset}
-		default:
-			data := outcome.data
-			fp.LogStartOffset, fp.LogEndOffset, fp.LastStableOffset = data.LogStartOffset, data.LogEndOffset, data.LogEndOffset
-			// What a round before read is not read again.
-			fp.Batches = fp.Batches[:0]
-			for _, b := range data.Batches {
-				if served && total+b.Size() > int(budget) {
-					// The rest of what was read waits for a read with
-					// more room.
-					break
-				}
-				fp.Batches = append(fp.Batches, b)
-				total += b.Size()
-				served = true
-			}
 		}
+		*fp = place
+		if size == 0 {
+			letGo(k)
+			continue
+		}
+		place.Bytes, place.plan = size, &fetchPlan{engine: e, ref: job.ref, from: job.offset, to: end, bytes: size}
+		*fp = place
+		total += size
+		served = true
+		*keeps = append(*keeps, fetchHold{job.ref, job.offset})
+		held[k] = false
 	}
 	// A read with nothing yet waits for records, whatever little it asks
 	// for: the round is done only once there is something, and as much of
@@ -351,16 +506,17 @@ func (e *Engine) fetchRound(ctx context.Context, req FetchRequest, out []Fetched
 	return failed || total > 0 && total >= int(max(req.MinBytes, 0))
 }
 
-// planRead works out what a round reads of one partition: the bytes of the
-// batches it gives back, in the order it gives them. A partition's first
-// batch comes back however large, and one after it while it fits in what the
-// partition asks for; once the read has given back a batch, of this
-// partition or another, a batch comes back only while it fits in what is
-// left of the budget. total is what the partitions before were worked out
-// to give back, and served whether any was. first is the window of the
-// partition's batches from the offset, had already; another is read only
-// where the first is not enough to tell.
-func (e *Engine) planRead(ctx context.Context, job fetchJob, first []domain.BatchExtent, budget, total int, served bool) (int, error) {
+// planRead works out what a round gives of one partition: the bytes of the
+// batches it gives back, in the order it gives them, and where they end. A
+// partition's first batch comes back however large it is, and one after it
+// while it fits in what the partition asks for; once the read has given back
+// a batch, of this partition or another, a batch comes back only while it
+// fits in what is left of the budget. total is what the partitions before
+// were worked out to give back, and served whether any was. first is the
+// window of the partition's batches from the offset, had already; another is
+// read only where the first is not enough to tell. The end is where the batch
+// after the last one given starts, which is where another read is to start.
+func (e *Engine) planRead(ctx context.Context, job fetchJob, first []domain.BatchExtent, budget, total int, served bool) (int, int64, error) {
 	size := 0
 	extents, offset := first, job.offset
 	for {
@@ -372,23 +528,74 @@ func (e *Engine) planRead(ctx context.Context, job fetchJob, first []domain.Batc
 			// is; another while the budget has room for it.
 			fitsBudget := !served || total+x.Size <= budget
 			if !fitsPartition || !fitsBudget {
-				return size, nil
+				return size, offset, nil
 			}
 			size, total, served = size+x.Size, total+x.Size, true
 			offset = x.Last + 1
 			if size >= job.maxBytes {
-				return size, nil
+				return size, offset, nil
 			}
 		}
 		// A window that is not full came to the end of the log.
 		if len(extents) < extentWindow {
-			return size, nil
+			return size, offset, nil
 		}
 		var err error
 		if extents, err = e.store.Extents(ctx, job.ref, offset, extentWindow); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 	}
+}
+
+// fetchHold is where a read still has records to give in a partition: from
+// the offset it asked for. What it has to give is kept where it is until the
+// hold is let go of.
+type fetchHold struct {
+	ref    domain.PartitionRef
+	offset int64
+}
+
+// fetchHolds is where reads still have records to give in each partition. A
+// log is truncated no further than the batch the lowest hold of it is in, and
+// compacted no further, so that what a read worked out to give is there to be
+// given, as it was worked out.
+type fetchHolds struct {
+	mu sync.Mutex
+	at map[domain.PartitionRef][]int64
+}
+
+// hold keeps a partition's records from the offset on where they are, until
+// the hold is let go of.
+func (h *fetchHolds) hold(hold fetchHold) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.at == nil {
+		h.at = make(map[domain.PartitionRef][]int64)
+	}
+	h.at[hold.ref] = append(h.at[hold.ref], hold.offset)
+}
+
+// letGo gives up a hold. One let go of already has nothing left to let go of.
+func (h *fetchHolds) letGo(hold fetchHold) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	at := h.at[hold.ref]
+	if i := slices.Index(at, hold.offset); i >= 0 {
+		h.at[hold.ref] = slices.Delete(at, i, i+1)
+	}
+	if len(h.at[hold.ref]) == 0 {
+		delete(h.at, hold.ref)
+	}
+}
+
+// lowest is the lowest offset held in the partition, and whether any is.
+func (h *fetchHolds) lowest(ref domain.PartitionRef) (int64, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.at[ref]) == 0 {
+		return 0, false
+	}
+	return slices.Min(h.at[ref]), true
 }
 
 // waitFor blocks until one of the channels closes, the deadline passes, the

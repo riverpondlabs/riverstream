@@ -76,21 +76,23 @@ func produce(ctx context.Context, t *testing.T, e *Engine, stream string, partit
 }
 
 // read returns the records of a partition from an offset, without waiting.
-func read(ctx context.Context, t *testing.T, e *Engine, stream string, partition int32, from int64) ([]record.Record, FetchedPartition) {
+func read(ctx context.Context, t *testing.T, e *Engine, stream string, partition int32, from int64) ([]record.Record, readPartition) {
 	t.Helper()
-	got := e.Fetch(ctx, FetchRequest{Streams: []FetchStream{{Name: stream, Partitions: []FetchPartition{{Partition: partition, Offset: from, MaxBytes: 1 << 30}}}}})[0].Partitions[0]
-	if got.Err != nil {
-		t.Fatalf("Fetch(%s/%d) from %d: %v", stream, partition, from, got.Err)
+	got := e.Fetch(ctx, FetchRequest{Streams: []FetchStream{{Name: stream, Partitions: []FetchPartition{{Partition: partition, Offset: from, MaxBytes: 1 << 30}}}}})
+	defer got.Close()
+	p := readAll(ctx, t, got.Streams[0].Partitions[0])
+	if p.Err != nil {
+		t.Fatalf("Fetch(%s/%d) from %d: %v", stream, partition, from, p.Err)
 	}
 	var records []record.Record
-	for _, b := range got.Batches {
+	for _, b := range p.Batches {
 		rs, err := b.Records()
 		if err != nil {
 			t.Fatalf("records of the batch at %d: %v", b.BaseOffset(), err)
 		}
 		records = append(records, rs...)
 	}
-	return records, got
+	return records, p
 }
 
 // values returns the values of records, as strings.

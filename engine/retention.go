@@ -2,10 +2,12 @@ package engine
 
 import (
 	"context"
+	stderrors "errors"
 	"sync"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/domain"
+	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
 )
 
@@ -115,11 +117,40 @@ func (e *Engine) expireByTime(ctx context.Context, ref domain.PartitionRef, rete
 	if !found {
 		start = w.LogEndOffset
 	}
+	// A read that still has records to give keeps them where they are.
+	if start, err = e.keptFrom(ctx, ref, start); err != nil {
+		return err
+	}
 	if start <= w.LogStartOffset {
 		return nil
 	}
 	_, err = e.store.Truncate(ctx, ref, start)
 	return err
+}
+
+// keptFrom is where a partition's log may be made to start, or compacted up
+// to, at the most: from, unless a read still has records to give from before
+// it. A read's records are kept whole from where the batch it is at starts: a
+// cut inside the batch would make the read's answer other than it was worked
+// out to be.
+func (e *Engine) keptFrom(ctx context.Context, ref domain.PartitionRef, from int64) (int64, error) {
+	held, ok := e.fetches.lowest(ref)
+	if !ok || from < held {
+		return from, nil
+	}
+	extents, err := e.store.Extents(ctx, ref, held, 1)
+	if stderrors.Is(err, errors.OffsetOutOfRange) {
+		// Nothing is at the offset any more, as after a deletion took
+		// the records a read was to give: there is nothing to keep.
+		return from, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if len(extents) == 0 {
+		return from, nil
+	}
+	return min(from, extents[0].First), nil
 }
 
 // expireBySize removes the oldest records until what is left fits in the
@@ -158,7 +189,14 @@ walk:
 			kept, start, batches, offset = kept+int64(x.Size), x.First, batches+1, x.First
 		}
 	}
-	if batches == 0 || start <= w.LogStartOffset {
+	if batches == 0 {
+		return nil
+	}
+	// A read that still has records to give keeps them where they are.
+	if start, err = e.keptFrom(ctx, ref, start); err != nil {
+		return err
+	}
+	if start <= w.LogStartOffset {
 		return nil
 	}
 	_, err = e.store.Truncate(ctx, ref, start)
@@ -203,10 +241,23 @@ func (e *Engine) compact(ctx context.Context, ref domain.PartitionRef) error {
 		e.compacted.left(ref, w)
 		return nil
 	}
+	// A read that still has records to give from before the active batch
+	// keeps them as they are. The pass ends at the batch the read is at,
+	// and what lies from there is a later pass's, once the read is done: a
+	// pass a read cut short is not left as done.
+	end := active
+	if active, err = e.keptFrom(ctx, ref, active); err != nil {
+		return err
+	}
+	if active <= w.LogStartOffset {
+		return nil
+	}
 	if err := e.rewriteBefore(ctx, ref, w, active, latest); err != nil {
 		return err
 	}
-	e.compacted.left(ref, w)
+	if active == end {
+		e.compacted.left(ref, w)
+	}
 	return nil
 }
 

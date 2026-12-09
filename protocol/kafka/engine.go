@@ -19,7 +19,7 @@ import (
 // its own.
 type recordAPI interface {
 	Produce(ctx context.Context, req engine.ProduceRequest) []engine.StreamResult
-	Fetch(ctx context.Context, req engine.FetchRequest) []engine.FetchedStream
+	Fetch(ctx context.Context, req engine.FetchRequest) *engine.Fetched
 	ListOffsets(ctx context.Context, stream string, offsets []engine.ListOffset) []engine.ListOffsetResult
 	DeleteRecords(ctx context.Context, stream string, partitions []engine.DeleteRecordsPartition) []engine.DeleteRecordsResult
 	InitProducerID(ctx context.Context) (id int64, epoch int16, err error)
