@@ -189,11 +189,14 @@ func TestNothingIsMadeBeforeAFrameArrives(t *testing.T) {
 type wireConn struct {
 	net.Conn
 	writes int
-	wire   bytes.Buffer
+	// sizes is how many bytes each write wrote.
+	sizes []int
+	wire  bytes.Buffer
 }
 
 func (c *wireConn) Write(p []byte) (int, error) {
 	c.writes++
+	c.sizes = append(c.sizes, len(p))
 	return c.wire.Write(p)
 }
 

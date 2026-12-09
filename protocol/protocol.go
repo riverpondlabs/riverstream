@@ -10,8 +10,8 @@
 // The package also holds what every request-response protocol over a
 // connection needs, so that one does not write it again: length-prefixed
 // frames read within limits and written whole, frames received into storage
-// lent for the frame alone, and the session a connection keeps between its
-// requests.
+// lent for the frame alone, a frame's body written as it is had, and the
+// session a connection keeps between its requests.
 package protocol
 
 import (
@@ -264,14 +264,120 @@ func (f Frame) Write(conn net.Conn, limits FrameLimits) error {
 	}
 	binary.BigEndian.PutUint32(f, uint32(len(f)-FrameHeader))
 	for len(f) > 0 {
-		if err := conn.SetWriteDeadline(deadline(limits.Timeout)); err != nil {
-			return err
-		}
 		n := min(Chunk, len(f))
-		if _, err := conn.Write(f[:n]); err != nil {
+		if err := writeChunk(conn, f[:n], limits); err != nil {
 			return err
 		}
 		f = f[n:]
+	}
+	return nil
+}
+
+// writeChunk writes p on the connection, with the limits' Timeout.
+func writeChunk(conn net.Conn, p []byte, limits FrameLimits) error {
+	if err := conn.SetWriteDeadline(deadline(limits.Timeout)); err != nil {
+		return err
+	}
+	_, err := conn.Write(p)
+	return err
+}
+
+// errBodySize reports a body that gave other than the bytes it said it had.
+var errBodySize = errors.New("protocol: a body gave other than its size")
+
+// Body is the rest of a frame behind a head, written as it is had and not
+// before: an answer whose bytes are made as they go out, as a fetch's records
+// are read from their log a window at a time. An answer had whole before a
+// byte of it went out had the broker keep all of it for as long as the client
+// took to read it, however much the client had asked for.
+//
+// What a body holds while it is written is the piece in hand, and no more.
+type Body struct {
+	// Size is how many bytes the body has. It goes into the frame's length
+	// before any of them does, so it is what the client reads: a body that
+	// gives other than its size ends the connection, rather than leave the
+	// client reading an answer that is not one.
+	Size int
+	// next gives the body's bytes, a piece at a time, and ends with io.EOF.
+	// A piece is written before the next is asked for, and from then on is
+	// the source's to use again.
+	next func() ([]byte, error)
+	// done releases what the body held. It is called once the body has been
+	// written, or given up on. It may be nil.
+	done func()
+}
+
+// NewBody returns a body of size bytes, which next gives a piece at a time.
+// done is called once the body has been written, or given up on, and may be
+// nil.
+func NewBody(size int, next func() ([]byte, error), done func()) Body {
+	return Body{Size: size, next: next, done: done}
+}
+
+// Write writes the frame on the connection: its length, then head, then the
+// body a piece at a time. head is what stands between the length and the
+// body. A write may take the limits' Timeout.
+//
+// The bytes go out in writes of a Chunk at the most: pieces are put together
+// into one until the write is full, and a piece larger than what is left of
+// the write goes out from where it is, a Chunk at a time. The length and the
+// head go in the first write, with all of a body that is no larger than a
+// Chunk, as a frame had whole goes out (see Frame.Write): many small writes
+// are many segments on the wire.
+func (b Body) Write(conn net.Conn, head []byte, limits FrameLimits) error {
+	if b.done != nil {
+		defer b.done()
+	}
+	buf := make([]byte, 0, FrameHeader+len(head)+min(b.Size, Chunk))
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(head)+b.Size))
+	buf = append(buf, head...)
+	given, piece, ended := 0, []byte(nil), false
+	for {
+		if len(piece) > 0 {
+			// The end of a piece, less than a write, goes in with
+			// what comes after it.
+			buf = append(buf, piece...)
+			piece = nil
+		}
+		// Pieces that fit whole go in with what is there already.
+		for len(buf) < cap(buf) && !ended {
+			p, err := b.next()
+			if err == io.EOF {
+				ended = true
+				break
+			}
+			if err != nil {
+				return err
+			}
+			given += len(p)
+			if given > b.Size {
+				return errBodySize
+			}
+			n := min(len(p), cap(buf)-len(buf))
+			buf = append(buf, p[:n]...)
+			piece = p[n:]
+			if len(piece) > 0 {
+				break
+			}
+		}
+		if len(buf) > 0 {
+			if err := writeChunk(conn, buf, limits); err != nil {
+				return err
+			}
+		}
+		buf = buf[:0]
+		for len(piece) > Chunk {
+			if err := writeChunk(conn, piece[:Chunk], limits); err != nil {
+				return err
+			}
+			piece = piece[Chunk:]
+		}
+		if ended && len(piece) == 0 {
+			break
+		}
+	}
+	if given != b.Size {
+		return errBodySize
 	}
 	return nil
 }
