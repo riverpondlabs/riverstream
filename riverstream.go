@@ -116,16 +116,17 @@ func DefaultConfig() Config {
 	return Config{
 		Storage:   Storage{URL: "memory://"},
 		NodeID:    &nodeID,
-		Listeners: []Listener{{Name: ProtocolKafka, Protocol: ProtocolKafka, Addr: "127.0.0.1:9092", MaxConnections: defaultMaxConnections}},
+		Listeners: []Listener{{Name: ProtocolKafka, Protocol: ProtocolKafka, Addr: "127.0.0.1:9092", MaxConnections: DefaultMaxConnections}},
 	}
 }
 
 // defaultNodeID is the broker id a config that names none takes.
 const defaultNodeID = 1
 
-// defaultMaxConnections bounds the listeners a config names no limit for at
-// the default, so that one client cannot open connections without end.
-const defaultMaxConnections = 1000
+// DefaultMaxConnections is how many connections may be open at once over a
+// listener that names no limit, so that one client cannot open connections
+// without end.
+const DefaultMaxConnections = 1000
 
 // DefaultRegistry is the storage backends a broker opens, by URL scheme:
 // sqlite and memory.

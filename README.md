@@ -72,7 +72,7 @@ listeners:
   - name: clients
     addr: 0.0.0.0:9092
     advertised: broker:9092      # what clients are told of, behind a proxy
-    max_connections: 1000
+    max_connections: 1000      # the default; 0 is no limit
     tls:
       cert: /etc/riverstream/tls.crt
       key: /etc/riverstream/tls.key

@@ -64,7 +64,7 @@ listeners:
   - name: clients
     addr: 0.0.0.0:9092
     advertised: broker:9092      # 位于代理之后时，告知客户端的地址
-    max_connections: 1000
+    max_connections: 1000      # 默认值；0 为不限
     tls:
       cert: /etc/riverstream/tls.crt
       key: /etc/riverstream/tls.key

@@ -144,9 +144,9 @@ type Listener struct {
 	// the broker over the protocol, such as managing SCRAM credentials.
 	// With authentication on and none named, no client may.
 	AdminPrincipals []string `yaml:"admin_principals"`
-	// MaxConnections is how many connections may be open at once. Zero
-	// is no limit.
-	MaxConnections int `yaml:"max_connections"`
+	// MaxConnections is how many connections may be open at once. None
+	// named is riverstream.DefaultMaxConnections; zero is no limit.
+	MaxConnections *int `yaml:"max_connections"`
 }
 
 // TLS has a listener served over TLS.
@@ -316,7 +316,8 @@ func defaultListeners(addr string) []Listener {
 	if addr == "" {
 		addr = "127.0.0.1:9092"
 	}
-	return []Listener{{Name: kafka.Name, Protocol: kafka.Name, Addr: addr, MaxConnections: 1000}}
+	limit := riverstream.DefaultMaxConnections
+	return []Listener{{Name: kafka.Name, Protocol: kafka.Name, Addr: addr, MaxConnections: &limit}}
 }
 
 // Broker is the broker's configuration: what the file, the environment and
@@ -370,7 +371,12 @@ func (l *Loaded) Broker() (riverstream.Config, error) {
 			Addr:            in.Addr,
 			Advertised:      in.Advertised,
 			AdminPrincipals: in.AdminPrincipals,
-			MaxConnections:  in.MaxConnections,
+			// A limit the file leaves out is the default one, where a
+			// zero written there is no limit at all.
+			MaxConnections: riverstream.DefaultMaxConnections,
+		}
+		if in.MaxConnections != nil {
+			out.MaxConnections = *in.MaxConnections
 		}
 		if in.TLS != nil {
 			out.TLS = &riverstream.TLSConfig{CertFile: in.TLS.Cert, KeyFile: in.TLS.Key}

@@ -47,7 +47,7 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Storage.URL != "sqlite:riverstream.db" || cfg.ClusterID != "" || cfg.NodeID == nil || *cfg.NodeID != 1 || cfg.Admin.Addr != "" || cfg.Logger != nil {
 		t.Errorf("the config is %+v", cfg)
 	}
-	if len(cfg.Listeners) != 1 || cfg.Listeners[0].Name != "kafka" || cfg.Listeners[0].Addr != "127.0.0.1:9092" || cfg.Listeners[0].TLS != nil || cfg.Listeners[0].Auth != nil {
+	if len(cfg.Listeners) != 1 || cfg.Listeners[0].Name != "kafka" || cfg.Listeners[0].Addr != "127.0.0.1:9092" || cfg.Listeners[0].MaxConnections != riverstream.DefaultMaxConnections || cfg.Listeners[0].TLS != nil || cfg.Listeners[0].Auth != nil {
 		t.Errorf("the listeners are %+v", cfg.Listeners)
 	}
 	// The engine's settings are its defaults, as a broker made with
@@ -175,6 +175,28 @@ log:
 	}
 }
 
+// A listener the file names without a limit on its connections has the
+// default one, and one named with zero has none.
+func TestAListenerHasTheDefaultLimitOnItsConnections(t *testing.T) {
+	l, err := Load(withFile(t, "listeners:\n  - addr: 127.0.0.1:19999\n  - addr: 127.0.0.1:19998\n    max_connections: 0\n"), env{}.lookup)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	cfg, err := l.Broker()
+	if err != nil {
+		t.Fatalf("Broker: %v", err)
+	}
+	want := []int{riverstream.DefaultMaxConnections, 0}
+	if len(cfg.Listeners) != len(want) {
+		t.Fatalf("the broker has %d listeners, want %d", len(cfg.Listeners), len(want))
+	}
+	for i, limit := range want {
+		if cfg.Listeners[i].MaxConnections != limit {
+			t.Errorf("listener %d takes %d connections, want %d", i, cfg.Listeners[i].MaxConnections, limit)
+		}
+	}
+}
+
 func TestLoadRefuses(t *testing.T) {
 	cases := map[string]string{
 		"a field there is no such thing as": "nope: 1\n",
@@ -238,7 +260,7 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 			Protocol:        "kafka",
 			Addr:            "127.0.0.1:19999",
 			Advertised:      "every-field:19999",
-			MaxConnections:  77,
+			MaxConnections:  ptrTo(77),
 			TLS:             &TLS{Cert: "/tmp/every-field.crt", Key: "/tmp/every-field.key"},
 			Auth:            &Auth{Mechanisms: []string{"PLAIN"}},
 			AdminPrincipals: []string{"alice"},
