@@ -128,8 +128,22 @@ and committed offsets, producer IDs, users and settings — while each stream's
 log lives in `PATH.streams/<stream-uuid>.db`, created on first use. Deleting a
 stream removes its catalog row and unlinks its file, giving the disk space back
 immediately without holding other streams' writes. Open stream files are kept
-in an LRU pool (`max_open_streams`, `stream_idle_timeout`), and wide reads
-open idle files only for the call.
+in an LRU pool (`max_open_streams`, `stream_idle_timeout`), and a wide read,
+one that walks many streams' files, opens idle files only for the call.
+
+**Where a log is, is remembered and not asked of its file.** Every round of
+fetches asks where every partition it names is, and most of the answers are
+that nothing was appended since. Asked of the files, that opened a stream's
+file on every look at a stream whose file the pool did not keep open, which
+is what polling more streams than `max_open_streams` cost. The SQLite backend
+remembers each partition's watermarks: they are read from the stream's file
+the first time they are asked for, and what is remembered of a stream is
+dropped as soon as a write commits to its file — before the writer is told
+its write is done — so that the next look reads the file again. What is
+remembered is never ahead of a file, and a poll of a stream that nothing is
+written to opens none. A file that is opened to be read is not written to:
+its schema's version is looked at in a read, and its WAL is folded into it
+at close only when the file was written to since it was opened.
 
 **What deletion leaves, a vacuum gives back in the broker's idle moments.**
 Deleting records within a stream frees pages of its file for reuse, and the
@@ -157,7 +171,8 @@ group with a version so that a stale write is refused rather than applied,
 but that is defence against an accident and not support for two writers:
 the engine caches a stream's settings, forgets a stream it deleted behind
 its own back, keeps a reader's wake-ups in its own memory, and remembers
-where compaction last left each partition. A broker that
+where compaction last left each partition; the store remembers each
+partition's watermarks. A broker that
 is to share a storage with another belongs on a backend built for it.
 
 **An empty group is forgotten in its time.** A group with no member and no
