@@ -96,7 +96,6 @@ func (s *Server) Handle(ctx context.Context, netConn net.Conn) {
 	s.connectionOpened()
 	defer s.connectionClosed()
 	work := context.WithoutCancel(ctx)
-	buf := make([]byte, 0, protocol.Chunk)
 	for {
 		if ctx.Err() != nil {
 			// The broker is shutting down.
@@ -108,13 +107,16 @@ func (s *Server) Handle(ctx context.Context, netConn net.Conn) {
 		if !c.authenticated() {
 			limits.MaxBytes = min(limits.MaxBytes, s.cfg.PreAuthMaxFrameBytes)
 		}
-		frame, err := protocol.ReadFrame(netConn, buf, limits)
+		// The frame's storage is lent for the frame alone: a connection
+		// holds none while it has no frame in hand, whatever it sent
+		// before.
+		received, err := protocol.Receive(netConn, limits)
 		if err != nil {
+			protocol.Release(received)
 			c.closed(err)
 			return
 		}
-		// The frame's storage is reused for the next one.
-		buf = frame
+		frame := received.Bytes()
 		var keep = true
 		if c.rawSASL {
 			// A bare token is answered in place, and the connection
@@ -123,6 +125,7 @@ func (s *Server) Handle(ctx context.Context, netConn net.Conn) {
 		} else {
 			keep, err = c.serve(work, frame)
 		}
+		protocol.Release(received)
 		if err != nil {
 			c.closed(err)
 			return
