@@ -8,17 +8,18 @@ import (
 )
 
 // handler serves one kind of request. It is given the request, read into its
-// type and set to its version, and returns the answer at the same version. An
-// error says the request could not be answered at all: the connection is
-// closed, since the client is waiting for an answer it will not get. What a
-// request asked for that cannot be done is in the answer, as an error code.
-type handler func(r *request, req kmsg.Request) (kmsg.Response, error)
+// type and set to its version, and returns the answer at the same version: a
+// kmsg.Response, or a *streamed, an answer written as it is had. An error
+// says the request could not be answered at all: the connection is closed,
+// since the client is waiting for an answer it will not get. What a request
+// asked for that cannot be done is in the answer, as an error code.
+type handler func(r *request, req kmsg.Request) (any, error)
 
 // handle makes a handler out of a function typed to its request, so that a
 // handler is written in terms of what it reads. The answer is stamped with
 // the request's version, which is the one it is written in.
 func handle[Q kmsg.Request, P kmsg.Response](fn func(r *request, q Q) (P, error)) handler {
-	return func(r *request, req kmsg.Request) (kmsg.Response, error) {
+	return func(r *request, req kmsg.Request) (any, error) {
 		q, ok := req.(Q)
 		if !ok {
 			return nil, fmt.Errorf("kafka: a %s request came as %T", kmsg.NameForKey(req.Key()), req)
@@ -29,6 +30,18 @@ func handle[Q kmsg.Request, P kmsg.Response](fn func(r *request, q Q) (P, error)
 		}
 		resp.SetVersion(req.GetVersion())
 		return resp, nil
+	}
+}
+
+// stream makes a handler out of a function typed to its request whose answer
+// is written as it is had, rather than had whole before it is written.
+func stream[Q kmsg.Request](fn func(r *request, q Q) (*streamed, error)) handler {
+	return func(r *request, req kmsg.Request) (any, error) {
+		q, ok := req.(Q)
+		if !ok {
+			return nil, fmt.Errorf("kafka: a %s request came as %T", kmsg.NameForKey(req.Key()), req)
+		}
+		return fn(r, q)
 	}
 }
 
@@ -128,7 +141,7 @@ func (s *Server) buildRoutes() {
 
 	// Records.
 	s.add(kmsg.Produce, s.cfg.MinProduceVersion, maxProduceVersion, func() kmsg.Request { return &kmsg.ProduceRequest{} }, handle(s.produce))
-	s.add(kmsg.Fetch, s.cfg.MinFetchVersion, maxFetchVersion, func() kmsg.Request { return &kmsg.FetchRequest{} }, handle(s.fetch))
+	s.add(kmsg.Fetch, s.cfg.MinFetchVersion, maxFetchVersion, func() kmsg.Request { return &kmsg.FetchRequest{} }, stream(s.fetch))
 	s.add(kmsg.ListOffsets, 0, 6, func() kmsg.Request { return &kmsg.ListOffsetsRequest{} }, handle(s.listOffsets))
 	s.addLatest(kmsg.DeleteRecords, 0, func() kmsg.Request { return &kmsg.DeleteRecordsRequest{} }, handle(s.deleteRecords))
 	s.addLatest(kmsg.InitProducerID, 0, func() kmsg.Request { return &kmsg.InitProducerIDRequest{} }, handle(s.initProducerID))

@@ -204,13 +204,21 @@ func (c *connection) serve(ctx context.Context, frame []byte) (bool, error) {
 		c.server.requested(rt.key, len(frame), 0, time.Since(started), false)
 		return !r.close, nil
 	}
-	answer, err := c.encode(h, flexible, resp)
-	if err != nil {
-		return false, err
+	switch resp := resp.(type) {
+	case *streamed:
+		err = c.stream(rt.key, len(frame), resp, started)
+		return err == nil && !r.close, err
+	case kmsg.Response:
+		answer, bad := c.encode(h, flexible, resp)
+		if bad != nil {
+			return false, bad
+		}
+		// A request may say to close the connection once it is answered.
+		keep, err := c.answer(rt.key, len(frame), answer, started)
+		return keep && !r.close, err
+	default:
+		return false, fmt.Errorf("kafka: a %s request was answered with a %T", kmsg.NameForKey(int16(rt.key)), resp)
 	}
-	// A request may say to close the connection once it is answered.
-	keep, err := c.answer(rt.key, len(frame), answer, started)
-	return keep && !r.close, err
 }
 
 // connectionOpened, connectionClosed and requested tell the observer, if
@@ -312,6 +320,24 @@ func (c *connection) answer(key kmsg.Key, requestBytes int, frame protocol.Frame
 		return false, err
 	}
 	return true, nil
+}
+
+// streamed is an answer written as it is had, and not whole before a byte of
+// it is written: head is what stands between the frame's length and the body,
+// and body is the rest, given a piece at a time as the answer goes out (see
+// protocol.Body). What the answer holds while it is written is a piece, and
+// not all of what the client asked for.
+type streamed struct {
+	head protocol.Frame
+	body protocol.Body
+}
+
+// stream writes an answer that is had as it is written. The observer is told
+// of the request as answer tells it.
+func (c *connection) stream(key kmsg.Key, requestBytes int, s *streamed, started time.Time) error {
+	err := s.body.Write(c.conn, s.head.Bytes(), c.server.limits)
+	c.server.requested(key, requestBytes, len(s.head.Bytes())+s.body.Size, time.Since(started), err != nil)
+	return err
 }
 
 // authenticated says whether anyone has authenticated on the connection.
