@@ -18,6 +18,7 @@ import (
 
 	"github.com/riverpondlabs/riverstream"
 	"github.com/riverpondlabs/riverstream/auth"
+	"github.com/riverpondlabs/riverstream/engine"
 	"github.com/riverpondlabs/riverstream/protocol/kafka"
 	"gopkg.in/yaml.v3"
 )
@@ -82,6 +83,24 @@ type Kafka struct {
 	// retention of its own, as a Go duration such as "168h". A negative
 	// one, such as "-1s", keeps them for good.
 	Retention *time.Duration `yaml:"retention"`
+	// TimestampType says who timestamps records on a topic that sets no
+	// type of its own: CreateTime, the producer's time, or LogAppendTime,
+	// the broker's, as Kafka's log.message.timestamp.type does. Empty is
+	// CreateTime, which is Kafka's default.
+	TimestampType string `yaml:"timestamp_type"`
+	// MaxTimestampSkew is how far ahead of the broker's clock a record may
+	// be stamped on a topic that sets no limit of its own, as Kafka's
+	// log.message.timestamp.after.max.ms does, as a Go duration such as
+	// "1h". A negative one, such as "-1s", is no limit, which is the
+	// default. Zero takes the default as well, so 0s is no limit and not a
+	// limit of zero: a topic that takes no record stamped ahead of the
+	// clock sets its own message.timestamp.after.max.ms to 0.
+	MaxTimestampSkew *time.Duration `yaml:"max_timestamp_skew"`
+	// MaxTimestampLag is how far behind the broker's clock a record may be
+	// stamped on such a topic, as Kafka's log.message.timestamp.before.max.ms
+	// does. A negative one is no limit, which is the default, and zero
+	// takes the default too, as it does for MaxTimestampSkew.
+	MaxTimestampLag *time.Duration `yaml:"max_timestamp_lag"`
 }
 
 // Storage selects the storage backend.
@@ -362,6 +381,19 @@ func (l *Loaded) Broker() (riverstream.Config, error) {
 	}
 	if f.Kafka.Retention != nil {
 		cfg.Engine.Retention = *f.Kafka.Retention
+	}
+	if f.Kafka.MaxTimestampSkew != nil {
+		cfg.Engine.MaxTimestampSkew = *f.Kafka.MaxTimestampSkew
+	}
+	if f.Kafka.MaxTimestampLag != nil {
+		cfg.Engine.MaxTimestampLag = *f.Kafka.MaxTimestampLag
+	}
+	if f.Kafka.TimestampType != "" {
+		kind, known := engine.TimestampTypeNamed(f.Kafka.TimestampType)
+		if !known {
+			return cfg, fmt.Errorf("config: the timestamp type %q, and it must be CreateTime or LogAppendTime", f.Kafka.TimestampType)
+		}
+		cfg.Engine.TimestampType = kind
 	}
 	cfg.Listeners = nil
 	for _, in := range f.Listeners {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/riverpondlabs/riverstream"
+	"github.com/riverpondlabs/riverstream/record"
 )
 
 // env is the environment of a test, with nothing in it unless a test puts
@@ -83,6 +84,9 @@ kafka:
   auto_create_on_produce: true
   max_message_bytes: 1048576
   retention: 24h
+  timestamp_type: LogAppendTime
+  max_timestamp_skew: 30m
+  max_timestamp_lag: 15m
 admin:
   addr: 127.0.0.1:9100
 log:
@@ -102,7 +106,7 @@ log:
 	if cfg.Storage.URL != "sqlite:/var/lib/riverstream/db" || cfg.ClusterID != "a-cluster" || cfg.NodeID == nil || *cfg.NodeID != 7 {
 		t.Errorf("the config is %+v", cfg)
 	}
-	if cfg.Engine.DefaultPartitions != 3 || !cfg.Engine.AutoCreateStreams || !cfg.Engine.AutoCreateStreamsOnProduce || cfg.Engine.MaxMessageBytes != 1048576 || cfg.Engine.Retention != 24*time.Hour {
+	if cfg.Engine.DefaultPartitions != 3 || !cfg.Engine.AutoCreateStreams || !cfg.Engine.AutoCreateStreamsOnProduce || cfg.Engine.MaxMessageBytes != 1048576 || cfg.Engine.Retention != 24*time.Hour || cfg.Engine.TimestampType != record.LogAppendTime || cfg.Engine.MaxTimestampSkew != 30*time.Minute || cfg.Engine.MaxTimestampLag != 15*time.Minute {
 		t.Errorf("the engine is %+v", cfg.Engine)
 	}
 	clients := cfg.Listeners[0]
@@ -197,12 +201,58 @@ func TestAListenerHasTheDefaultLimitOnItsConnections(t *testing.T) {
 	}
 }
 
+// A file names who timestamps records as Kafka's log.message.timestamp.type
+// does, and one that says nothing leaves it to the engine's default.
+func TestTheFileNamesTheTimestampType(t *testing.T) {
+	for name, tc := range map[string]struct {
+		yaml string
+		want record.TimestampType
+	}{
+		"LogAppendTime": {"kafka:\n  timestamp_type: LogAppendTime\n", record.LogAppendTime},
+		"CreateTime":    {"kafka:\n  timestamp_type: CreateTime\n", record.CreateTime},
+		"nothing":       {"kafka:\n  default_partitions: 3\n", record.CreateTime},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, err := Load(withFile(t, tc.yaml), env{}.lookup)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			cfg, err := l.Broker()
+			if err != nil {
+				t.Fatalf("Broker: %v", err)
+			}
+			if cfg.Engine.TimestampType != tc.want {
+				t.Errorf("the engine's timestamp type is %v, want %v", cfg.Engine.TimestampType, tc.want)
+			}
+		})
+	}
+}
+
+// A limit of zero in the file is the engine's zero, which takes its default,
+// and the default is no limit. A topic that would take no record from ahead
+// or from behind sets its own message.timestamp.after.max.ms or
+// message.timestamp.before.max.ms to 0.
+func TestAZeroTimestampLimitInAFileIsTheDefault(t *testing.T) {
+	l, err := Load(withFile(t, "kafka:\n  max_timestamp_skew: 0s\n  max_timestamp_lag: 0s\n"), env{}.lookup)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	cfg, err := l.Broker()
+	if err != nil {
+		t.Fatalf("Broker: %v", err)
+	}
+	if cfg.Engine.MaxTimestampSkew != 0 || cfg.Engine.MaxTimestampLag != 0 {
+		t.Errorf("the engine's skew is %s and its lag %s, want both zero, which is the default", cfg.Engine.MaxTimestampSkew, cfg.Engine.MaxTimestampLag)
+	}
+}
+
 func TestLoadRefuses(t *testing.T) {
 	cases := map[string]string{
 		"a field there is no such thing as": "nope: 1\n",
 		"a value of the wrong kind":         "storage: 3\n",
 		"a level that is not one":           "log:\n  level: loud\n",
 		"storage of nothing":                "storage:\n  url: \"\"\n",
+		"a timestamp type that is not one":  "kafka:\n  timestamp_type: ReceiveTime\n",
 	}
 	for name, yaml := range cases {
 		l, err := Load(withFile(t, yaml), env{}.lookup)
@@ -273,6 +323,9 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 			AutoCreateOnProduce: ptrTo(true),
 			MaxMessageBytes:     ptrTo(12345),
 			Retention:           ptrTo(9 * time.Hour),
+			TimestampType:       "LogAppendTime",
+			MaxTimestampSkew:    ptrTo(30 * time.Minute),
+			MaxTimestampLag:     ptrTo(15 * time.Minute),
 		},
 		Admin: Admin{Addr: "127.0.0.1:19998", Token: "every-field-token"},
 		Log:   Log{Level: "debug"},
@@ -295,6 +348,9 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 		{"Engine.AutoCreateStreamsOnProduce", cfg.Engine.AutoCreateStreamsOnProduce, true},
 		{"Engine.MaxMessageBytes", cfg.Engine.MaxMessageBytes, 12345},
 		{"Engine.Retention", cfg.Engine.Retention, 9 * time.Hour},
+		{"Engine.TimestampType", cfg.Engine.TimestampType, record.LogAppendTime},
+		{"Engine.MaxTimestampSkew", cfg.Engine.MaxTimestampSkew, 30 * time.Minute},
+		{"Engine.MaxTimestampLag", cfg.Engine.MaxTimestampLag, 15 * time.Minute},
 		{"Engine.Coordinator.EmptyGroupTTL", cfg.Engine.Coordinator.EmptyGroupTTL, 30 * time.Minute},
 		{"Engine.Coordinator.MaxRebalanceTimeout", cfg.Engine.Coordinator.MaxRebalanceTimeout, 2 * time.Minute},
 		{"Kafka.MinProduceVersion", cfg.Kafka.MinProduceVersion, int16(3)},
@@ -350,6 +406,9 @@ func TestEveryConfigFieldComesFromTheFile(t *testing.T) {
 		"Engine.AutoCreateStreamsOnProduce": true,
 		"Engine.MaxMessageBytes":            true,
 		"Engine.Retention":                  true,
+		"Engine.TimestampType":              true,
+		"Engine.MaxTimestampSkew":           true,
+		"Engine.MaxTimestampLag":            true,
 		// The vacuum's pacing, which a deployment sets by its traffic and
 		// its disk.
 		"Engine.VacuumInterval":   true,
@@ -367,7 +426,6 @@ func TestEveryConfigFieldComesFromTheFile(t *testing.T) {
 	// The fields a file does not set, and why. A whole group is named by
 	// its prefix, which covers every leaf under it.
 	unsettable := map[string]string{
-		"Engine.MaxTimestampSkew":                  "the engine's own limit; a file does not reach it yet",
 		"Engine.MaxDecodedBytes":                   "the engine's own limit; a file does not reach it yet",
 		"Engine.MaintenanceInterval":               "the engine's own limit; a file does not reach it yet",
 		"Engine.MaxFetchWait":                      "the engine's own limit; a file does not reach it yet",
