@@ -81,8 +81,11 @@ kafka:
   default_partitions: 3
   auto_create_topics: true
   auto_create_on_produce: false # 发消息时也创建不存在的 topic；非 Kafka 行为
-  max_message_bytes: 1048576
-  retention: 168h                # 消息保留时长，对应 Kafka 的 log.retention.ms；-1s 表示永久保留
+  max_message_bytes: 1048576     # 单条记录批次上限，对应 Kafka 的 message.max.bytes；写 0 取默认值
+  retention: 168h                # 消息保留时长，对应 Kafka 的 log.retention.ms；-1s 表示永久保留，0s 取默认值（一周）
+  timestamp_type: CreateTime       # 对应 Kafka 的 log.message.timestamp.type，作用于未自行设置的 topic；LogAppendTime 表示由 broker 打时间戳
+  max_timestamp_skew: -1s          # 对应 Kafka 的 log.message.timestamp.after.max.ms，限制未自行设置的 topic 上记录时间戳超前 broker 时钟的幅度
+  max_timestamp_lag: -1s           # 对应 Kafka 的 log.message.timestamp.before.max.ms，限制落后 broker 时钟的幅度；两者写 0s 或负数均表示不限制
 admin:
   addr: 127.0.0.1:9100
   token: change-me             # 可选；设置后每个请求都要带

@@ -89,8 +89,11 @@ kafka:
   default_partitions: 3
   auto_create_topics: true
   auto_create_on_produce: false # a produce to a missing topic makes it too; not Kafka's way
-  max_message_bytes: 1048576
-  retention: 168h                # how long records are kept, as Kafka's log.retention.ms; -1s keeps them for good
+  max_message_bytes: 1048576     # the largest batch of records a topic takes, as Kafka's message.max.bytes; 0 takes the default
+  retention: 168h                # how long records are kept, as Kafka's log.retention.ms; -1s keeps them for good, 0s takes the default (a week)
+  timestamp_type: CreateTime       # who stamps a topic's records where it sets none, as Kafka's log.message.timestamp.type; LogAppendTime has the broker stamp them
+  max_timestamp_skew: -1s          # how far ahead of the broker's clock a record may be stamped where a topic sets no limit, as Kafka's log.message.timestamp.after.max.ms
+  max_timestamp_lag: -1s           # how far behind it may be, as Kafka's log.message.timestamp.before.max.ms; for both, 0s or a negative one is no limit
 admin:
   addr: 127.0.0.1:9100
   token: change-me             # optional; required on every request when set
