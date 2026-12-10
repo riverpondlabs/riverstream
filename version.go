@@ -3,7 +3,7 @@ package riverstream
 import "runtime/debug"
 
 // Version is the semantic version of the riverstream module.
-var Version = "0.5.0"
+var Version = "0.6.0"
 
 // VersionString returns Version, followed by the short VCS revision the
 // binary was built from when that is known. A revision of a dirty tree is
