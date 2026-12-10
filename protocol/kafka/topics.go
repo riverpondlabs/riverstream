@@ -370,6 +370,9 @@ type configDef struct {
 const (
 	docCleanupPolicy = "This config designates the policy for retaining old segments. Valid values are delete and compact."
 	docRetentionMS   = "This config sets the retention period for a topic's data, in milliseconds."
+	// noLimitMS is how a config says that nothing limits a timestamp, as
+	// Kafka says it: her Long.MAX_VALUE.
+	noLimitMS = "9223372036854775807"
 )
 
 // topicConfigDefs are the configs a topic has, with Kafka's types and the
@@ -389,9 +392,9 @@ var topicConfigDefs = configDefs{
 	{name: "max.compaction.lag.ms", kind: kmsg.ConfigTypeLong, def: "9223372036854775807", doc: "The maximum time a message will remain ineligible for compaction in the log."},
 	{name: engine.ConfigMaxMessageBytes, kind: kmsg.ConfigTypeInt, def: "1048588", doc: "The largest record batch size allowed by Kafka, after compression if compression is enabled."},
 	{name: "message.format.version", kind: kmsg.ConfigTypeString, def: "3.0-IV1", doc: "Specify the message format version the broker will use to append messages to the logs."},
-	{name: "message.timestamp.after.max.ms", kind: kmsg.ConfigTypeLong, def: "3600000", doc: "This configuration sets the allowable timestamp difference between the message timestamp and the broker's timestamp."},
-	{name: "message.timestamp.before.max.ms", kind: kmsg.ConfigTypeLong, def: "9223372036854775807", doc: "This configuration sets the allowable timestamp difference between the broker's timestamp and the message timestamp."},
-	{name: "message.timestamp.difference.max.ms", kind: kmsg.ConfigTypeLong, def: "9223372036854775807", doc: "The maximum difference allowed between the timestamp when a broker receives a message and the timestamp specified in the message."},
+	{name: engine.ConfigTimestampAfterMaxMS, kind: kmsg.ConfigTypeLong, def: noLimitMS, doc: "This configuration sets the allowable timestamp difference between the message timestamp and the broker's timestamp."},
+	{name: engine.ConfigTimestampBeforeMaxMS, kind: kmsg.ConfigTypeLong, def: noLimitMS, doc: "This configuration sets the allowable timestamp difference between the broker's timestamp and the message timestamp."},
+	{name: engine.ConfigTimestampDifferenceMaxMS, kind: kmsg.ConfigTypeLong, def: noLimitMS, doc: "The maximum difference allowed between the timestamp when a broker receives a message and the timestamp specified in the message."},
 	{name: engine.ConfigTimestampType, kind: kmsg.ConfigTypeString, def: "CreateTime", doc: "Define whether the timestamp in the message is message create time or log append time."},
 	{name: "min.cleanable.dirty.ratio", kind: kmsg.ConfigTypeDouble, def: "0.5", doc: "This configuration controls how frequently the log compactor will attempt to clean the log."},
 	{name: "min.compaction.lag.ms", kind: kmsg.ConfigTypeLong, def: "0", doc: "The minimum time a message will remain uncompacted in the log."},
@@ -411,10 +414,13 @@ var topicConfigDefs = configDefs{
 // configDefs is a table of configs.
 type configDefs []configDef
 
-// topicConfigs are the configs a topic has, with their defaults. Two of the
+// topicConfigs are the configs a topic has, with their defaults. Five of the
 // defaults are the engine's own, which a stream that says nothing of its own
 // keeps: Kafka has the broker's log.retention.ms and message.max.bytes stand
-// under the topic's retention.ms and max.message.bytes.
+// under the topic's retention.ms and max.message.bytes, and her
+// log.message.timestamp.type, log.message.timestamp.after.max.ms and
+// log.message.timestamp.before.max.ms under the topic's message.timestamp.type,
+// message.timestamp.after.max.ms and message.timestamp.before.max.ms.
 func (s *Server) topicConfigs() configDefs {
 	defs := slices.Clone(topicConfigDefs)
 	for i, d := range defs {
@@ -423,6 +429,12 @@ func (s *Server) topicConfigs() configDefs {
 			defs[i].def = msOf(s.engine.Retention())
 		case engine.ConfigMaxMessageBytes:
 			defs[i].def = strconv.Itoa(s.engine.MaxMessageBytes())
+		case engine.ConfigTimestampType:
+			defs[i].def = engine.TimestampTypeName(s.engine.TimestampType())
+		case engine.ConfigTimestampAfterMaxMS:
+			defs[i].def = limitMSOf(s.engine.MaxTimestampSkew())
+		case engine.ConfigTimestampBeforeMaxMS:
+			defs[i].def = limitMSOf(s.engine.MaxTimestampLag())
 		}
 	}
 	return defs
@@ -433,6 +445,15 @@ func (s *Server) topicConfigs() configDefs {
 func msOf(d time.Duration) string {
 	if d < 0 {
 		return "-1"
+	}
+	return strconv.FormatInt(d.Milliseconds(), 10)
+}
+
+// limitMSOf is how far from the clock a record may be stamped as the
+// milliseconds a config carries it in. No limit is said as Kafka says it.
+func limitMSOf(d time.Duration) string {
+	if d < 0 {
+		return noLimitMS
 	}
 	return strconv.FormatInt(d.Milliseconds(), 10)
 }
@@ -454,7 +475,9 @@ func (s *Server) brokerConfigs() configDefs {
 		{name: "default.replication.factor", kind: kmsg.ConfigTypeShort, def: "1", doc: "The default replication factor for automatically created topics."},
 		{name: "auto.create.topics.enable", kind: kmsg.ConfigTypeBoolean, def: strconv.FormatBool(s.engine.AutoCreateStreams()), doc: "Enable auto creation of topic on the server."},
 		{name: "message.max.bytes", kind: kmsg.ConfigTypeInt, def: strconv.FormatInt(int64(s.engine.MaxMessageBytes()), 10), doc: "The largest record batch size allowed by Kafka."},
-		{name: "log.message.timestamp.type", kind: kmsg.ConfigTypeString, def: "CreateTime", doc: "Define whether the timestamp in the message is message create time or log append time."},
+		{name: "log.message.timestamp.type", kind: kmsg.ConfigTypeString, def: engine.TimestampTypeName(s.engine.TimestampType()), doc: "Define whether the timestamp in the message is message create time or log append time."},
+		{name: "log.message.timestamp.after.max.ms", kind: kmsg.ConfigTypeLong, def: limitMSOf(s.engine.MaxTimestampSkew()), doc: "This configuration sets the allowable timestamp difference between the message timestamp and the broker's timestamp."},
+		{name: "log.message.timestamp.before.max.ms", kind: kmsg.ConfigTypeLong, def: limitMSOf(s.engine.MaxTimestampLag()), doc: "This configuration sets the allowable timestamp difference between the broker's timestamp and the message timestamp."},
 		{name: "log.retention.ms", kind: kmsg.ConfigTypeLong, def: msOf(s.engine.Retention()), doc: docRetentionMS},
 		{name: "log.retention.bytes", kind: kmsg.ConfigTypeLong, def: "-1", doc: "The maximum size of the log before deleting old segments."},
 		{name: "compression.type", kind: kmsg.ConfigTypeString, def: "producer", doc: "Specify the final compression type for a given topic."},

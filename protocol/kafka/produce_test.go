@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/riverpondlabs/riverstream/engine"
+	"github.com/riverpondlabs/riverstream/record"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -367,5 +368,56 @@ func TestIdempotentProducer(t *testing.T) {
 		if have := valuesIn(t, fetch(ctx, t, c, 12, "orders", 0, 0, fetchOptions{}).RecordBatches); !slices.Equal(have, s.wantLog) {
 			t.Errorf("%s: the log holds %q, want %q", s.name, have, s.wantLog)
 		}
+	}
+}
+
+// A record's timestamp is not judged against the clock until a topic limits
+// it, as in Kafka: a topic's message.timestamp.after.max.ms refuses one
+// stamped too far ahead, and one stamped long ahead of a topic that limits
+// nothing is taken, with the timestamp the producer gave it.
+func TestProduceJudgesATimestampByTheTopic(t *testing.T) {
+	b := startBroker(t, nil, nil)
+	c := dial(t, b)
+	ctx := context.Background()
+	createTopic(ctx, t, c, "any", 1)
+	const limit = "message.timestamp.after.max.ms"
+	made := ask[*kmsg.CreateTopicsResponse](ctx, t, c, &kmsg.CreateTopicsRequest{Topics: []kmsg.CreateTopicsRequestTopic{
+		{Topic: "hour", NumPartitions: 1, ReplicationFactor: 1, Configs: []kmsg.CreateTopicsRequestTopicConfig{{Name: limit, Value: ptr("3600000")}}},
+		{Topic: "bad", NumPartitions: 1, ReplicationFactor: 1, Configs: []kmsg.CreateTopicsRequestTopicConfig{{Name: limit, Value: ptr("-1")}}},
+	}})
+	if codes(made.Topics)[0] != 0 || codes(made.Topics)[1] != 40 {
+		t.Errorf("the topics were made with errors %v, want 0 and 40", codes(made.Topics))
+	}
+	ahead := time.Now().Add(17 * 24 * time.Hour).UnixMilli()
+
+	if got := produce(ctx, t, c, 9, "any", 0, records("k", ahead, "v")); got.ErrorCode != 0 || got.LogAppendTime != -1 {
+		t.Errorf("a record 17 days ahead on a topic that limits nothing: %+v, want it taken with the producer's timestamp", got)
+	}
+	if got := produce(ctx, t, c, 9, "hour", 0, records("k", ahead, "v")); got.ErrorCode != 32 || got.ErrorMessage == nil || !strings.Contains(*got.ErrorMessage, "more than 1h0m0s ahead") {
+		t.Errorf("a record 17 days ahead on a topic that limits an hour: %+v, want error 32 saying how far ahead it is", got)
+	}
+	if got := produce(ctx, t, c, 9, "hour", 0, oneRecord("k", "v")); got.ErrorCode != 0 || got.BaseOffset != 0 {
+		t.Errorf("a record stamped now on the topic that limits an hour: %+v, want it taken at offset 0", got)
+	}
+}
+
+// A broker set to LogAppendTime stamps every topic that says nothing of its
+// own: what such a topic gets is the producer's timestamp replaced by the
+// log's, where a topic that says CreateTime keeps it.
+func TestProduceIsStampedLogAppendTimeByTheBroker(t *testing.T) {
+	b := startBroker(t, nil, func(cfg *engine.Config) { cfg.TimestampType = record.LogAppendTime })
+	c := dial(t, b)
+	ctx := context.Background()
+	createTopic(ctx, t, c, "any", 1)
+	ask[*kmsg.CreateTopicsResponse](ctx, t, c, &kmsg.CreateTopicsRequest{Topics: []kmsg.CreateTopicsRequestTopic{
+		{Topic: "own", NumPartitions: 1, ReplicationFactor: 1, Configs: []kmsg.CreateTopicsRequestTopicConfig{{Name: "message.timestamp.type", Value: ptr("CreateTime")}}},
+	}})
+
+	before := time.Now().UnixMilli()
+	if got := produce(ctx, t, c, 9, "any", 0, records("k", 5, "v")); got.ErrorCode != 0 || got.LogAppendTime < before || got.LogAppendTime > time.Now().UnixMilli() {
+		t.Errorf("a record stamped 5 on a topic that says nothing of its type: %+v, want it stamped now by the log", got)
+	}
+	if got := produce(ctx, t, c, 9, "own", 0, oneRecord("k", "v")); got.ErrorCode != 0 || got.LogAppendTime != -1 {
+		t.Errorf("a record on a topic that says CreateTime: %+v, want the producer's timestamp kept", got)
 	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/riverpondlabs/riverstream/engine"
 	"github.com/riverpondlabs/riverstream/internal/kafkaclient"
+	"github.com/riverpondlabs/riverstream/record"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -247,6 +248,57 @@ func TestConfigsDescribeTheEngineRetention(t *testing.T) {
 		log := configsOf(ctx, t, c, 4, kmsg.ConfigResourceTypeBroker, "1")["log.retention.ms"]
 		if log.Value == nil || *log.Value != tc.want {
 			t.Errorf("retention of %s: log.retention.ms is %v, want %s", tc.retention, log.Value, tc.want)
+		}
+	}
+}
+
+// The engine's timestamp type, skew and lag stand under the topic's
+// message.timestamp.type, message.timestamp.after.max.ms and
+// message.timestamp.before.max.ms and under the broker's
+// log.message.timestamp.type, log.message.timestamp.after.max.ms and
+// log.message.timestamp.before.max.ms, and no skew or lag is said as Kafka
+// says no limit.
+func TestConfigsDescribeTheTimestampSettings(t *testing.T) {
+	ctx := context.Background()
+	const none = "9223372036854775807"
+	for _, tc := range []struct {
+		typ      record.TimestampType
+		skew     time.Duration
+		lag      time.Duration
+		wantType string
+		wantSkew string
+		wantLag  string
+	}{
+		{record.CreateTime, 0, 0, "CreateTime", none, none},
+		{record.LogAppendTime, time.Hour, 0, "LogAppendTime", "3600000", none},
+		{record.CreateTime, 0, time.Minute, "CreateTime", none, "60000"},
+		{record.CreateTime, -time.Second, -time.Second, "CreateTime", none, none},
+	} {
+		b := startBroker(t, nil, func(cfg *engine.Config) {
+			cfg.TimestampType, cfg.MaxTimestampSkew, cfg.MaxTimestampLag = tc.typ, tc.skew, tc.lag
+		})
+		c := dial(t, b)
+		createTopic(ctx, t, c, "orders", 1)
+
+		topic := configsOf(ctx, t, c, 4, kmsg.ConfigResourceTypeTopic, "orders")
+		if kind := topic["message.timestamp.type"]; kind.Value == nil || *kind.Value != tc.wantType || kind.Source != kmsg.ConfigSourceDefaultConfig {
+			t.Errorf("a %v broker: message.timestamp.type is %+v, want the default %s", tc.typ, kind, tc.wantType)
+		}
+		if skew := topic["message.timestamp.after.max.ms"]; skew.Value == nil || *skew.Value != tc.wantSkew || skew.Source != kmsg.ConfigSourceDefaultConfig {
+			t.Errorf("a broker of skew %s: message.timestamp.after.max.ms is %+v, want the default %s", tc.skew, skew, tc.wantSkew)
+		}
+		if lag := topic["message.timestamp.before.max.ms"]; lag.Value == nil || *lag.Value != tc.wantLag || lag.Source != kmsg.ConfigSourceDefaultConfig {
+			t.Errorf("a broker of lag %s: message.timestamp.before.max.ms is %+v, want the default %s", tc.lag, lag, tc.wantLag)
+		}
+		broker := configsOf(ctx, t, c, 4, kmsg.ConfigResourceTypeBroker, "1")
+		if log := broker["log.message.timestamp.type"]; log.Value == nil || *log.Value != tc.wantType {
+			t.Errorf("a %v broker: log.message.timestamp.type is %v, want %s", tc.typ, log.Value, tc.wantType)
+		}
+		if log := broker["log.message.timestamp.after.max.ms"]; log.Value == nil || *log.Value != tc.wantSkew {
+			t.Errorf("a broker of skew %s: log.message.timestamp.after.max.ms is %v, want %s", tc.skew, log.Value, tc.wantSkew)
+		}
+		if log := broker["log.message.timestamp.before.max.ms"]; log.Value == nil || *log.Value != tc.wantLag {
+			t.Errorf("a broker of lag %s: log.message.timestamp.before.max.ms is %v, want %s", tc.lag, log.Value, tc.wantLag)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/engine"
+	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -40,6 +41,9 @@ type streamAPI interface {
 	AutoCreateStreams() bool
 	MaxMessageBytes() int
 	Retention() time.Duration
+	TimestampType() record.TimestampType
+	MaxTimestampSkew() time.Duration
+	MaxTimestampLag() time.Duration
 }
 
 type adminAPI interface {
