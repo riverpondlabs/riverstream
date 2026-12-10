@@ -39,12 +39,14 @@ func TestCreateStream(t *testing.T) {
 		req  CreateStreamRequest
 		want errors.Code
 	}{
-		"an empty name":        {CreateStreamRequest{Name: ""}, errors.InvalidStreamName},
-		"an invalid name":      {CreateStreamRequest{Name: "orders/2024"}, errors.InvalidStreamName},
-		"negative partitions":  {CreateStreamRequest{Name: "clicks", Partitions: -2}, errors.InvalidPartitionCount},
-		"a bad retention":      {CreateStreamRequest{Name: "clicks", Config: map[string]string{"retention.ms": "soon"}}, errors.InvalidConfig},
-		"a bad policy":         {CreateStreamRequest{Name: "clicks", Config: map[string]string{"cleanup.policy": "purge"}}, errors.InvalidConfig},
-		"a bad timestamp type": {CreateStreamRequest{Name: "clicks", Config: map[string]string{"message.timestamp.type": "ReceiveTime"}}, errors.InvalidConfig},
+		"an empty name":              {CreateStreamRequest{Name: ""}, errors.InvalidStreamName},
+		"an invalid name":            {CreateStreamRequest{Name: "orders/2024"}, errors.InvalidStreamName},
+		"negative partitions":        {CreateStreamRequest{Name: "clicks", Partitions: -2}, errors.InvalidPartitionCount},
+		"a bad retention":            {CreateStreamRequest{Name: "clicks", Config: map[string]string{"retention.ms": "soon"}}, errors.InvalidConfig},
+		"a bad policy":               {CreateStreamRequest{Name: "clicks", Config: map[string]string{"cleanup.policy": "purge"}}, errors.InvalidConfig},
+		"a bad timestamp type":       {CreateStreamRequest{Name: "clicks", Config: map[string]string{"message.timestamp.type": "ReceiveTime"}}, errors.InvalidConfig},
+		"a bad timestamp limit":      {CreateStreamRequest{Name: "clicks", Config: map[string]string{"message.timestamp.after.max.ms": "soon"}}, errors.InvalidConfig},
+		"a negative timestamp limit": {CreateStreamRequest{Name: "clicks", Config: map[string]string{"message.timestamp.before.max.ms": "-1"}}, errors.InvalidConfig},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := e.CreateStream(ctx, c.req); !stderrors.Is(err, c.want) {
@@ -61,9 +63,10 @@ func TestStreamSettings(t *testing.T) {
 	e, _ := newEngine(t, Config{MaxMessageBytes: 1000})
 
 	// By default a stream deletes its records after a week, takes a
-	// thousand bytes, and keeps the producer's timestamps.
+	// thousand bytes, keeps the producer's timestamps, and judges them
+	// against no clock.
 	s, err := e.parseSettings(nil)
-	if err != nil || !s.delete || s.compact || s.retention != 7*24*time.Hour || s.retentionBytes != -1 || s.maxMessageBytes != 1000 || s.timestampType != record.CreateTime {
+	if err != nil || !s.delete || s.compact || s.retention != 7*24*time.Hour || s.retentionBytes != -1 || s.maxMessageBytes != 1000 || s.timestampType != record.CreateTime || s.timestampAfterMaxMS != noTimestampLimit || s.timestampBeforeMaxMS != noTimestampLimit {
 		t.Errorf("the default settings are %+v, %v", s, err)
 	}
 
@@ -84,6 +87,50 @@ func TestStreamSettings(t *testing.T) {
 	s, err = e.parseSettings(map[string]string{"cleanup.policy": ""})
 	if err != nil || s.delete || s.compact {
 		t.Errorf("a stream with an empty policy is %+v, %v", s, err)
+	}
+}
+
+// How far a record's timestamp may be from the clock is the stream's own
+// saying, either way, and nothing limits it until the engine or the stream
+// does. The engine's skew and lag stand under a stream's limits where the
+// stream sets none, and Kafka's one limit from before she had one each way
+// stands under whichever of the two is left at no limit. A zero at the engine
+// is its default, which is no limit; a zero at the stream is none at all.
+func TestStreamTimestampLimits(t *testing.T) {
+	const (
+		hour   = int64(time.Hour / time.Millisecond)
+		none   = "9223372036854775807"
+		after  = "message.timestamp.after.max.ms"
+		before = "message.timestamp.before.max.ms"
+		either = "message.timestamp.difference.max.ms"
+	)
+	for name, tc := range map[string]struct {
+		skew   time.Duration
+		lag    time.Duration
+		config map[string]string
+		after  int64
+		before int64
+	}{
+		"nothing said":                            {after: noTimestampLimit, before: noTimestampLimit},
+		"the engine's skew":                       {skew: time.Hour, after: hour, before: noTimestampLimit},
+		"the engine's lag":                        {lag: time.Hour, after: noTimestampLimit, before: hour},
+		"the stream's own":                        {config: map[string]string{after: "7200000", before: "60000"}, after: 2 * hour, before: 60000},
+		"the engine's under the stream's":         {skew: time.Hour, lag: time.Hour, config: map[string]string{after: none, before: none}, after: noTimestampLimit, before: noTimestampLimit},
+		"a limit of zero at the stream":           {config: map[string]string{after: "0"}, after: 0, before: noTimestampLimit},
+		"the one limit of the two":                {config: map[string]string{either: "60000"}, after: 60000, before: 60000},
+		"the one limit under the one left":        {config: map[string]string{after: "7200000", either: "60000"}, after: 2 * hour, before: 60000},
+		"the one limit under the one set to none": {config: map[string]string{after: none, either: "60000"}, after: 60000, before: 60000},
+		"the engine's skew over the one limit":    {skew: time.Hour, config: map[string]string{either: "7200000"}, after: hour, before: 2 * hour},
+		"the engine's lag over the one limit":     {lag: time.Hour, config: map[string]string{either: "7200000"}, after: 2 * hour, before: hour},
+		"the engine's both over the one limit":    {skew: time.Hour, lag: time.Hour, config: map[string]string{either: "7200000"}, after: hour, before: hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _ := newEngine(t, Config{MaxTimestampSkew: tc.skew, MaxTimestampLag: tc.lag})
+			s, err := e.parseSettings(tc.config)
+			if err != nil || s.timestampAfterMaxMS != tc.after || s.timestampBeforeMaxMS != tc.before {
+				t.Errorf("the limits are %d and %d, %v; want %d and %d", s.timestampAfterMaxMS, s.timestampBeforeMaxMS, err, tc.after, tc.before)
+			}
+		})
 	}
 }
 

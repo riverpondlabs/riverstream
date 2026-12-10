@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	stderrors "errors"
 	"hash/crc32"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -81,9 +82,13 @@ func TestProduceAppendsInOrderAndReportsOffsets(t *testing.T) {
 func TestProduceReportsABatchItCannotTake(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
-	e, _ := newEngine(t, Config{MaxMessageBytes: 100, MaxDecodedBytes: 500})
+	// The engine refuses a record stamped more than an hour ahead of its
+	// clock where a stream sets no limit of its own.
+	e, _ := newEngine(t, Config{MaxMessageBytes: 100, MaxDecodedBytes: 500, MaxTimestampSkew: time.Hour})
 	create(ctx, t, e, "orders", 1, map[string]string{"cleanup.policy": "compact"})
 	create(ctx, t, e, "plain", 1, nil)
+	// A stream with a limit of its own, tighter than the engine's.
+	create(ctx, t, e, "fresh", 1, map[string]string{"message.timestamp.before.max.ms": "60000"})
 
 	large := mustBuild(record.NewBuilder().Add(0, 0, []byte("k"), bytes.Repeat([]byte("v"), 100), nil), 0, 1000)
 	cases := []struct {
@@ -91,20 +96,23 @@ func TestProduceReportsABatchItCannotTake(t *testing.T) {
 		stream string
 		batch  *record.Batch
 		want   errors.Code
+		// says is what the error says of the record, where it is checked.
+		says string
 	}{
-		{"no batch", "plain", nil, errors.InvalidRecord},
-		{"too large", "plain", large, errors.RecordTooLarge},
-		{"too large once decoded", "plain", mustBuild(record.NewBuilder().SetCompression(record.Gzip).Add(0, 0, nil, bytes.Repeat([]byte{0}, 1000), nil), 0, 1000), errors.RecordTooLarge},
-		{"a base offset", "plain", mustBuild(record.NewBuilder().Add(0, 0, nil, []byte("v"), nil), 5, 1000), errors.InvalidRecord},
-		{"a control batch", "plain", withAttributes(one("k", "v"), 0x20), errors.InvalidRecord},
-		{"a transactional batch", "plain", withAttributes(one("k", "v"), 0x10), errors.InvalidRecord},
-		{"a reserved attribute", "plain", withAttributes(one("k", "v"), 0x40), errors.InvalidRecord},
-		{"a producer without a sequence", "plain", mustBuild(record.NewBuilder().SetProducer(1, 0, -1).Add(0, 0, nil, []byte("v"), nil), 0, 1000), errors.InvalidRecord},
-		{"a producer without an epoch", "plain", mustBuild(record.NewBuilder().SetProducer(1, -1, 0).Add(0, 0, nil, []byte("v"), nil), 0, 1000), errors.InvalidRecord},
-		{"a negative timestamp", "plain", stamped(-2, "k", "v"), errors.InvalidTimestamp},
-		{"a timestamp too far ahead", "plain", stamped(now.Add(2*time.Hour).UnixMilli(), "k", "v"), errors.InvalidTimestamp},
-		{"no key on a compacted stream", "orders", mustBuild(record.NewBuilder().Add(0, 0, nil, []byte("v"), nil), 0, 1000), errors.InvalidRecord},
-		{"timestamps out of order on a compacted stream", "orders", mustBuild(record.NewBuilder().Add(0, 0, []byte("k"), []byte("v"), nil).Add(1, -5, []byte("j"), []byte("w"), nil), 0, 1000), errors.InvalidRecord},
+		{"no batch", "plain", nil, errors.InvalidRecord, ""},
+		{"too large", "plain", large, errors.RecordTooLarge, ""},
+		{"too large once decoded", "plain", mustBuild(record.NewBuilder().SetCompression(record.Gzip).Add(0, 0, nil, bytes.Repeat([]byte{0}, 1000), nil), 0, 1000), errors.RecordTooLarge, ""},
+		{"a base offset", "plain", mustBuild(record.NewBuilder().Add(0, 0, nil, []byte("v"), nil), 5, 1000), errors.InvalidRecord, ""},
+		{"a control batch", "plain", withAttributes(one("k", "v"), 0x20), errors.InvalidRecord, ""},
+		{"a transactional batch", "plain", withAttributes(one("k", "v"), 0x10), errors.InvalidRecord, ""},
+		{"a reserved attribute", "plain", withAttributes(one("k", "v"), 0x40), errors.InvalidRecord, ""},
+		{"a producer without a sequence", "plain", mustBuild(record.NewBuilder().SetProducer(1, 0, -1).Add(0, 0, nil, []byte("v"), nil), 0, 1000), errors.InvalidRecord, ""},
+		{"a producer without an epoch", "plain", mustBuild(record.NewBuilder().SetProducer(1, -1, 0).Add(0, 0, nil, []byte("v"), nil), 0, 1000), errors.InvalidRecord, ""},
+		{"a negative timestamp", "plain", stamped(-2, "k", "v"), errors.InvalidTimestamp, ""},
+		{"a timestamp too far ahead", "plain", stamped(now.Add(2*time.Hour).UnixMilli(), "k", "v"), errors.InvalidTimestamp, "more than 1h0m0s ahead"},
+		{"a timestamp behind by the stream's own limit", "fresh", stamped(now.Add(-30*time.Minute).UnixMilli(), "k", "v"), errors.InvalidTimestamp, "more than 1m0s behind"},
+		{"no key on a compacted stream", "orders", mustBuild(record.NewBuilder().Add(0, 0, nil, []byte("v"), nil), 0, 1000), errors.InvalidRecord, ""},
+		{"timestamps out of order on a compacted stream", "orders", mustBuild(record.NewBuilder().Add(0, 0, []byte("k"), []byte("v"), nil).Add(1, -5, []byte("j"), []byte("w"), nil), 0, 1000), errors.InvalidRecord, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -112,13 +120,16 @@ func TestProduceReportsABatchItCannotTake(t *testing.T) {
 			if !stderrors.Is(result.Err, c.want) {
 				t.Errorf("err = %v, want %v", result.Err, c.want)
 			}
+			if c.says != "" && !strings.Contains(result.Err.Error(), c.says) {
+				t.Errorf("err = %q, want it to say %q", result.Err, c.says)
+			}
 			if result.BaseOffset != -1 || result.LogStartOffset != -1 || result.LogAppendTime != -1 {
 				t.Errorf("a failed append reports offsets: %+v", result)
 			}
 		})
 	}
 	// None of them was appended.
-	for _, stream := range []string{"orders", "plain"} {
+	for _, stream := range []string{"orders", "plain", "fresh"} {
 		if _, end := watermarks(ctx, t, e, stream, 0); end != 0 {
 			t.Errorf("%s holds records: its log ends at %d", stream, end)
 		}
@@ -127,12 +138,82 @@ func TestProduceReportsABatchItCannotTake(t *testing.T) {
 	// What is fine: timestamps out of order on a stream that is not
 	// compacted, a timestamp as far ahead as the skew allows, and a record
 	// with no timestamp at all, which the messages of the format before
-	// batches have.
+	// batches have. Such a record is not judged against a limit behind
+	// either.
 	produce(ctx, t, e, "plain", 0,
 		mustBuild(record.NewBuilder().Add(0, 0, []byte("k"), []byte("v"), nil).Add(1, -5, []byte("j"), []byte("w"), nil), 0, 1000),
 		stamped(now.Add(time.Hour-3*time.Minute).UnixMilli(), "k", "v"),
 		mustBuild(record.NewBuilder().Add(0, 0, []byte("k"), []byte("none"), nil), 0, record.NoTimestamp),
 	)
+	produce(ctx, t, e, "fresh", 0, mustBuild(record.NewBuilder().Add(0, 0, []byte("k"), []byte("none"), nil), 0, record.NoTimestamp))
+	// A stream that sets its own limit to none takes what the engine's
+	// would refuse.
+	create(ctx, t, e, "anytime", 1, map[string]string{"message.timestamp.after.max.ms": "9223372036854775807"})
+	produce(ctx, t, e, "anytime", 0, stamped(now.Add(24*time.Hour).UnixMilli(), "k", "v"))
+	if _, end := watermarks(ctx, t, e, "anytime", 0); end != 1 {
+		t.Errorf("the stream holds %d records, want the one a day ahead", end)
+	}
+}
+
+// The engine's lag is a stream's where the stream sets none of its own, as
+// log.message.timestamp.before.max.ms is a topic's in Kafka, and a stream's
+// own word stands over it.
+func TestProduceJudgesATimestampByTheEnginesLag(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{MaxTimestampLag: time.Hour})
+	create(ctx, t, e, "any", 1, nil)
+	create(ctx, t, e, "own", 1, map[string]string{"message.timestamp.before.max.ms": "9223372036854775807"})
+	now := time.Now()
+
+	produce(ctx, t, e, "any", 0, stamped(now.Add(-time.Hour+3*time.Minute).UnixMilli(), "k", "v"))
+	result := e.Produce(ctx, ProduceRequest{Streams: []ProduceStream{{Name: "any", Partitions: []ProducePartition{{Batches: []*record.Batch{stamped(now.Add(-2*time.Hour).UnixMilli(), "k", "v")}}}}}})[0].Partitions[0]
+	if !stderrors.Is(result.Err, errors.InvalidTimestamp) || !strings.Contains(result.Err.Error(), "more than 1h0m0s behind") {
+		t.Errorf("a record two hours behind on a stream that sets no limit: %v, want InvalidTimestamp saying more than 1h0m0s behind", result.Err)
+	}
+	// A stream that sets its own limit to none takes what the engine's
+	// would refuse.
+	produce(ctx, t, e, "own", 0, stamped(5, "k", "v"))
+	if _, end := watermarks(ctx, t, e, "own", 0); end != 1 {
+		t.Errorf("the stream holds %d records, want the one stamped at the epoch", end)
+	}
+}
+
+// A record's timestamp is not judged against the clock until a limit is set:
+// as in Kafka, one stamped long ahead of the engine's clock, or long behind
+// it, is taken.
+func TestProduceTakesAnyTimestampWhereNothingLimitsIt(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+	create(ctx, t, e, "orders", 1, nil)
+
+	ahead := time.Now().Add(17 * 24 * time.Hour).UnixMilli()
+	produce(ctx, t, e, "orders", 0, stamped(ahead, "k", "ahead"), stamped(5, "k", "behind"))
+	if records, _ := read(ctx, t, e, "orders", 0, 0); len(records) != 2 || records[0].Timestamp != ahead || records[1].Timestamp != 5 {
+		t.Errorf("the stream holds %+v, want the timestamps %d and 5 kept", records, ahead)
+	}
+}
+
+// The engine's timestamp type is a stream's where the stream says nothing of
+// its own, as log.message.timestamp.type is a topic's in Kafka, and a
+// stream's own word stands over it.
+func TestProduceStampsByTheEnginesTimestampType(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{TimestampType: record.LogAppendTime, MaxTimestampSkew: time.Hour})
+	create(ctx, t, e, "any", 1, nil)
+	create(ctx, t, e, "own", 1, map[string]string{"message.timestamp.type": "CreateTime"})
+
+	// A stream that says nothing of its own is stamped by the log, whose
+	// time replaces a producer's however far ahead it is.
+	results := produce(ctx, t, e, "any", 0, stamped(time.Now().Add(24*time.Hour).UnixMilli(), "k", "v"))
+	if records, fp := read(ctx, t, e, "any", 0, 0); len(records) != 1 || records[0].Timestamp != results[0].LogAppendTime || fp.Batches[0].Attributes().TimestampType() != record.LogAppendTime {
+		t.Errorf("the record came back as %+v in a %v batch, want the log append time %d", records, fp.Batches[0].Attributes().TimestampType(), results[0].LogAppendTime)
+	}
+
+	// A stream that says CreateTime keeps the producer's, and has it judged.
+	result := e.Produce(ctx, ProduceRequest{Streams: []ProduceStream{{Name: "own", Partitions: []ProducePartition{{Batches: []*record.Batch{stamped(time.Now().Add(2*time.Hour).UnixMilli(), "k", "v")}}}}}})[0].Partitions[0]
+	if !stderrors.Is(result.Err, errors.InvalidTimestamp) {
+		t.Errorf("a record two hours ahead on a CreateTime stream: %+v, want InvalidTimestamp", result)
+	}
 }
 
 func TestProduceAppendsTheOthersAroundABatchItCannotTake(t *testing.T) {
@@ -320,4 +401,20 @@ func TestProduceMakesAStreamOnDemand(t *testing.T) {
 			t.Errorf("the partitions hold %d records, want %d", records, producers)
 		}
 	})
+}
+
+// A limit of zero at a stream is none at all, where a zero at the engine is
+// its default: a stream that sets message.timestamp.after.max.ms to 0 takes
+// no record stamped after the engine's clock.
+func TestProduceJudgesAStreamWithALimitOfZero(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+	create(ctx, t, e, "none", 1, map[string]string{"message.timestamp.after.max.ms": "0"})
+	now := time.Now().UnixMilli()
+
+	produce(ctx, t, e, "none", 0, stamped(now-int64(time.Second/time.Millisecond), "k", "before"))
+	result := e.Produce(ctx, ProduceRequest{Streams: []ProduceStream{{Name: "none", Partitions: []ProducePartition{{Batches: []*record.Batch{stamped(now+int64(time.Hour/time.Millisecond), "k", "v")}}}}}})[0].Partitions[0]
+	if !stderrors.Is(result.Err, errors.InvalidTimestamp) || !strings.Contains(result.Err.Error(), "more than 0s ahead") {
+		t.Errorf("a record stamped an hour ahead on a stream that takes none from ahead: %v, want InvalidTimestamp saying more than 0s ahead", result.Err)
+	}
 }

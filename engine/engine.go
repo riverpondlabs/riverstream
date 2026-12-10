@@ -10,6 +10,7 @@ import (
 
 	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/engine/coordinator"
+	"github.com/riverpondlabs/riverstream/record"
 	"github.com/riverpondlabs/riverstream/store"
 )
 
@@ -197,6 +198,20 @@ func (e *Engine) MaxMessageBytes() int { return e.cfg.MaxMessageBytes }
 // Retention is how long records are kept on a stream that does not set its
 // own retention. A negative one keeps them for good.
 func (e *Engine) Retention() time.Duration { return e.cfg.Retention }
+
+// TimestampType is who timestamps records on a stream that does not say of
+// its own.
+func (e *Engine) TimestampType() record.TimestampType { return e.cfg.TimestampType }
+
+// MaxTimestampSkew is how far ahead of the engine's clock a record's
+// timestamp may be on a stream that does not set its own limit. A negative
+// one is no limit.
+func (e *Engine) MaxTimestampSkew() time.Duration { return e.cfg.MaxTimestampSkew }
+
+// MaxTimestampLag is how far behind the engine's clock a record's timestamp
+// may be on a stream that does not set its own limit. A negative one is no
+// limit.
+func (e *Engine) MaxTimestampLag() time.Duration { return e.cfg.MaxTimestampLag }
 
 // Principals returns the credentials users authenticate with, and whether the
 // backend keeps any. A caller that manages users over a protocol goes through

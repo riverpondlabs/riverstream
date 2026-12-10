@@ -18,6 +18,7 @@ package engine
 import (
 	stderrors "errors"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -45,7 +46,22 @@ const (
 	// ConfigTimestampType says who timestamps records: "CreateTime" for
 	// the producer, "LogAppendTime" for the log.
 	ConfigTimestampType = "message.timestamp.type"
+	// ConfigTimestampAfterMaxMS is how far ahead of the engine's clock a
+	// record's timestamp may be, in milliseconds, when the producer
+	// timestamps records. Kafka's 9223372036854775807 is no limit.
+	ConfigTimestampAfterMaxMS = "message.timestamp.after.max.ms"
+	// ConfigTimestampBeforeMaxMS is how far behind the clock it may be.
+	ConfigTimestampBeforeMaxMS = "message.timestamp.before.max.ms"
+	// ConfigTimestampDifferenceMaxMS is how far from the clock a record's
+	// timestamp may be, either way. Kafka has it still from before she
+	// had one for each direction, and it stands under whichever of the
+	// two a stream leaves at no limit.
+	ConfigTimestampDifferenceMaxMS = "message.timestamp.difference.max.ms"
 )
+
+// noTimestampLimit is how far a record's timestamp may be from the clock
+// where nothing limits it: Kafka's own Long.MAX_VALUE.
+const noTimestampLimit = int64(math.MaxInt64)
 
 // Config is how an engine is set up. A zero field takes its default.
 type Config struct {
@@ -70,10 +86,23 @@ type Config struct {
 	// one, such as -1s, keeps them for good. The default is 7 days, which
 	// is Kafka's.
 	Retention time.Duration
+	// TimestampType says who timestamps records on a stream that does not
+	// say of its own, as log.message.timestamp.type sets it in Kafka:
+	// CreateTime for the producer, LogAppendTime for the log. The default
+	// is CreateTime, which is Kafka's.
+	TimestampType record.TimestampType
 	// MaxTimestampSkew is how far ahead of the engine's clock a record's
-	// timestamp may be. A record with a later one is refused. The default
-	// is an hour.
+	// timestamp may be on a stream that does not set its own limit, as
+	// log.message.timestamp.after.max.ms sets it in Kafka. A record with a
+	// later one is refused. A negative one, such as -1s, is no limit, and
+	// so is the default, which is Kafka's.
 	MaxTimestampSkew time.Duration
+	// MaxTimestampLag is how far behind the engine's clock a record's
+	// timestamp may be on a stream that does not set its own limit, as
+	// log.message.timestamp.before.max.ms sets it in Kafka. A record with
+	// an earlier one is refused. A negative one, such as -1s, is no limit,
+	// and so is the default, which is Kafka's.
+	MaxTimestampLag time.Duration
 	// MaxDecodedBytes bounds what decoding the records of one batch may
 	// allocate, which a small compressed batch could otherwise exhaust.
 	// The default is that of the record package.
@@ -116,8 +145,11 @@ const (
 
 // The engine's own defaults.
 const (
-	defaultPartitions        = int32(1)
-	defaultMaxTimestampSkew  = time.Hour
+	defaultPartitions = int32(1)
+	// A skew or a lag that is negative is no limit. Neither is limited by
+	// default, as neither is in Kafka.
+	defaultMaxTimestampSkew  = -time.Second
+	defaultMaxTimestampLag   = -time.Second
 	defaultMaintenancePeriod = 10 * time.Minute
 	defaultVacuumInterval    = time.Minute
 	defaultVacuumIdle        = time.Minute
@@ -132,6 +164,7 @@ func DefaultConfig() Config {
 		MaxMessageBytes:     kafkaDefaultMaxMessageBytes,
 		Retention:           kafkaDefaultRetention,
 		MaxTimestampSkew:    defaultMaxTimestampSkew,
+		MaxTimestampLag:     defaultMaxTimestampLag,
 		MaxDecodedBytes:     record.DefaultMaxDecodedBytes,
 		MaintenanceInterval: defaultMaintenancePeriod,
 		VacuumInterval:      defaultVacuumInterval,
@@ -156,6 +189,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxTimestampSkew == 0 {
 		c.MaxTimestampSkew = d.MaxTimestampSkew
+	}
+	if c.MaxTimestampLag == 0 {
+		c.MaxTimestampLag = d.MaxTimestampLag
 	}
 	if c.MaxDecodedBytes == 0 {
 		c.MaxDecodedBytes = d.MaxDecodedBytes
@@ -191,8 +227,8 @@ func (c Config) Validate() error {
 		return stderrors.New("engine: DefaultPartitions is negative")
 	case c.MaxMessageBytes < 0:
 		return stderrors.New("engine: MaxMessageBytes is negative")
-	case c.MaxTimestampSkew < 0:
-		return stderrors.New("engine: MaxTimestampSkew is negative")
+	case c.TimestampType != record.CreateTime && c.TimestampType != record.LogAppendTime:
+		return stderrors.New("engine: TimestampType is neither CreateTime nor LogAppendTime")
 	case c.MaxDecodedBytes < 0:
 		return stderrors.New("engine: MaxDecodedBytes is negative")
 	case c.MaintenanceInterval < 0:
@@ -219,18 +255,34 @@ type streamSettings struct {
 	retentionBytes  int64         // negative keeps records for good
 	maxMessageBytes int
 	timestampType   record.TimestampType
+	// timestampAfterMaxMS is how far ahead of the engine's clock a record's
+	// timestamp may be, and timestampBeforeMaxMS how far behind, in
+	// milliseconds. noTimestampLimit is no limit.
+	timestampAfterMaxMS  int64
+	timestampBeforeMaxMS int64
 }
 
 // parseSettings reads a stream's configuration, over the engine's defaults.
 // It fails with errors.InvalidConfig for an entry the engine reads and cannot
 // make sense of.
 func (e *Engine) parseSettings(config map[string]string) (streamSettings, error) {
+	// The engine's skew and lag stand under the stream's own limits where
+	// the stream sets none, and a negative one is no limit.
+	afterMax, beforeMax := noTimestampLimit, noTimestampLimit
+	if e.cfg.MaxTimestampSkew >= 0 {
+		afterMax = e.cfg.MaxTimestampSkew.Milliseconds()
+	}
+	if e.cfg.MaxTimestampLag >= 0 {
+		beforeMax = e.cfg.MaxTimestampLag.Milliseconds()
+	}
 	s := streamSettings{
-		delete:          true,
-		retention:       e.cfg.Retention,
-		retentionBytes:  -1,
-		maxMessageBytes: e.cfg.MaxMessageBytes,
-		timestampType:   record.CreateTime,
+		delete:               true,
+		retention:            e.cfg.Retention,
+		retentionBytes:       -1,
+		maxMessageBytes:      e.cfg.MaxMessageBytes,
+		timestampType:        e.cfg.TimestampType,
+		timestampAfterMaxMS:  afterMax,
+		timestampBeforeMaxMS: beforeMax,
 	}
 	if raw, ok := config[ConfigCleanupPolicy]; ok {
 		var removes, merges bool
@@ -277,16 +329,75 @@ func (e *Engine) parseSettings(config map[string]string) (streamSettings, error)
 		s.maxMessageBytes = int(bytes)
 	}
 	if raw, ok := config[ConfigTimestampType]; ok {
-		switch raw {
-		case "CreateTime":
-			s.timestampType = record.CreateTime
-		case "LogAppendTime":
-			s.timestampType = record.LogAppendTime
-		default:
+		kind, known := TimestampTypeNamed(raw)
+		if !known {
 			return streamSettings{}, errors.New(errors.InvalidConfig, "%s = %q, and must be CreateTime or LogAppendTime", ConfigTimestampType, raw)
 		}
+		s.timestampType = kind
+	}
+	// How far a record may be stamped from the clock, either way, which
+	// nothing limits unless the engine or the stream does.
+	var err error
+	if s.timestampAfterMaxMS, err = timestampLimit(config, ConfigTimestampAfterMaxMS, s.timestampAfterMaxMS); err != nil {
+		return streamSettings{}, err
+	}
+	if s.timestampBeforeMaxMS, err = timestampLimit(config, ConfigTimestampBeforeMaxMS, s.timestampBeforeMaxMS); err != nil {
+		return streamSettings{}, err
+	}
+	// The one limit Kafka had before she had one each way stands under
+	// whichever of the two the stream leaves at no limit.
+	difference, err := timestampLimit(config, ConfigTimestampDifferenceMaxMS, noTimestampLimit)
+	if err != nil {
+		return streamSettings{}, err
+	}
+	if s.timestampAfterMaxMS == noTimestampLimit {
+		s.timestampAfterMaxMS = difference
+	}
+	if s.timestampBeforeMaxMS == noTimestampLimit {
+		s.timestampBeforeMaxMS = difference
 	}
 	return s, nil
+}
+
+// timestampLimit reads how far a record's timestamp may be from the engine's
+// clock, in milliseconds, out of the entry named. A stream that sets none
+// keeps had. It fails with errors.InvalidConfig for a negative one, as Kafka
+// does.
+func timestampLimit(config map[string]string, name string, had int64) (int64, error) {
+	raw, ok := config[name]
+	if !ok {
+		return had, nil
+	}
+	ms, err := parseInt64(name, raw)
+	if err != nil {
+		return 0, err
+	}
+	if ms < 0 {
+		return 0, errors.New(errors.InvalidConfig, "%s = %d, and must not be negative", name, ms)
+	}
+	return ms, nil
+}
+
+// TimestampTypeNamed is who timestamps records as a message.timestamp.type
+// names it, and whether the name is one at all: CreateTime for the producer,
+// LogAppendTime for the log.
+func TimestampTypeNamed(name string) (record.TimestampType, bool) {
+	switch name {
+	case "CreateTime":
+		return record.CreateTime, true
+	case "LogAppendTime":
+		return record.LogAppendTime, true
+	}
+	return 0, false
+}
+
+// TimestampTypeName is how a message.timestamp.type names who timestamps
+// records.
+func TimestampTypeName(t record.TimestampType) string {
+	if t == record.LogAppendTime {
+		return "LogAppendTime"
+	}
+	return "CreateTime"
 }
 
 // parseInt64 reads an integer configuration entry, and fails with

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	stderrors "errors"
+	"math"
 	"time"
 
 	"github.com/riverpondlabs/riverstream/domain"
@@ -177,6 +178,7 @@ func (e *Engine) checkBatch(batch *record.Batch, s streamSettings, now time.Time
 	}
 
 	logStamps := s.timestampType == record.LogAppendTime
+	clock := now.UnixMilli()
 	for i, r := range records {
 		switch {
 		case s.compact && r.Key == nil:
@@ -184,12 +186,16 @@ func (e *Engine) checkBatch(batch *record.Batch, s streamSettings, now time.Time
 		case logStamps:
 			// The log's time replaces the producer's, so the
 			// producer's is not judged.
-		case r.Timestamp < 0 && r.Timestamp != record.NoTimestamp:
-			// A record may carry no timestamp at all, which the messages
-			// of the format before batches all have.
+		case r.Timestamp == record.NoTimestamp:
+			// A record may carry no timestamp at all, which the
+			// messages of the format before batches all have. There
+			// is none to judge.
+		case r.Timestamp < 0:
 			return nil, errors.New(errors.InvalidTimestamp, "record %d has the timestamp %d", i, r.Timestamp)
-		case r.Timestamp > now.Add(e.cfg.MaxTimestampSkew).UnixMilli():
-			return nil, errors.New(errors.InvalidTimestamp, "record %d has the timestamp %d, more than %s ahead", i, r.Timestamp, e.cfg.MaxTimestampSkew)
+		case clock-r.Timestamp > s.timestampBeforeMaxMS:
+			return nil, errors.New(errors.InvalidTimestamp, "record %d has the timestamp %d, more than %s behind", i, r.Timestamp, durationOf(s.timestampBeforeMaxMS))
+		case r.Timestamp-clock > s.timestampAfterMaxMS:
+			return nil, errors.New(errors.InvalidTimestamp, "record %d has the timestamp %d, more than %s ahead", i, r.Timestamp, durationOf(s.timestampAfterMaxMS))
 		case s.compact && i > 0 && r.Timestamp < records[i-1].Timestamp:
 			return nil, errors.New(errors.InvalidRecord, "record %d has the timestamp %d, before the %d of the record before it, on a stream that is compacted", i, r.Timestamp, records[i-1].Timestamp)
 		}
@@ -223,4 +229,13 @@ func logAppendTime(batch *record.Batch, s streamSettings) int64 {
 		return -1
 	}
 	return batch.MaxTimestamp()
+}
+
+// durationOf is a limit in milliseconds as a duration, which an error says
+// it in. One too long for a duration is the longest there is.
+func durationOf(ms int64) time.Duration {
+	if ms > math.MaxInt64/int64(time.Millisecond) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(ms) * time.Millisecond
 }

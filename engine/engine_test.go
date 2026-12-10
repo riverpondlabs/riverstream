@@ -125,7 +125,9 @@ func watermarks(ctx context.Context, t *testing.T, e *Engine, stream string, par
 
 func TestNewTakesDefaultsAndRefusesNonsense(t *testing.T) {
 	cfg := DefaultConfig()
-	if cfg.DefaultPartitions != 1 || cfg.MaxMessageBytes != 1048588 || cfg.Retention != 7*24*time.Hour || cfg.MaxTimestampSkew != time.Hour || cfg.MaxFetchBytes != 57671680 {
+	// Nothing limits how far a record's timestamp may be from the clock,
+	// and the producer's is kept, as in Kafka.
+	if cfg.DefaultPartitions != 1 || cfg.MaxMessageBytes != 1048588 || cfg.Retention != 7*24*time.Hour || cfg.MaxTimestampSkew >= 0 || cfg.MaxTimestampLag >= 0 || cfg.TimestampType != record.CreateTime || cfg.MaxFetchBytes != 57671680 {
 		t.Errorf("DefaultConfig = %+v", cfg)
 	}
 
@@ -146,15 +148,15 @@ func TestNewTakesDefaultsAndRefusesNonsense(t *testing.T) {
 		t.Error("New without a store did not fail")
 	}
 	for name, cfg := range map[string]Config{
-		"negative partitions":     {DefaultPartitions: -1},
-		"negative max message":    {MaxMessageBytes: -1},
-		"negative timestamp skew": {MaxTimestampSkew: -1},
-		"negative decoded limit":  {MaxDecodedBytes: -1},
-		"negative interval":       {MaintenanceInterval: -1},
-		"negative vacuum period":  {VacuumInterval: -1},
-		"negative vacuum room":    {VacuumMinReclaim: -1},
-		"negative fetch wait":     {MaxFetchWait: -1},
-		"negative fetch bytes":    {MaxFetchBytes: -1},
+		"negative partitions":           {DefaultPartitions: -1},
+		"negative max message":          {MaxMessageBytes: -1},
+		"a timestamp type there is not": {TimestampType: record.LogAppendTime + 1},
+		"negative decoded limit":        {MaxDecodedBytes: -1},
+		"negative interval":             {MaintenanceInterval: -1},
+		"negative vacuum period":        {VacuumInterval: -1},
+		"negative vacuum room":          {VacuumMinReclaim: -1},
+		"negative fetch wait":           {MaxFetchWait: -1},
+		"negative fetch bytes":          {MaxFetchBytes: -1},
 	} {
 		if _, err := New(cfg, mem.New()); err == nil {
 			t.Errorf("New did not refuse a %s", name)
