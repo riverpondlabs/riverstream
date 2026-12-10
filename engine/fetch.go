@@ -418,10 +418,43 @@ func (e *Engine) fetchRound(ctx context.Context, req FetchRequest, out []Fetched
 	}
 	// What there is to give is kept where it is from before it is planned
 	// until it has been given, so that the log does not change under the
-	// plan: retention would truncate it, and compaction rewrite it. The
-	// batch the offset is in is kept whole, from where it starts.
+	// plan: retention would truncate it, compaction rewrite it. The batch
+	// the offset is in is kept whole, from where it starts.
+	//
+	// The partition's log is held for reading from before the hold is
+	// registered until what it gives has been worked out. A rewrite takes
+	// the same lock for writing around where the lowest hold is and the
+	// work that follows: a hold registered before it is seen, and one
+	// registered while a window is being rewritten waits for it, then plans
+	// over the log as that window left it.
 	// held says of each job whether its records are kept where they are.
 	held := make([]bool, len(jobs))
+	// A partition named more than once in the read takes its lock once: a
+	// read lock taken twice by one goroutine deadlocks behind a writer that
+	// is waiting for the first. The lock is let go when the last job that
+	// needs it has planned.
+	type planning struct {
+		release func()
+		left    int
+	}
+	locks := make(map[domain.PartitionRef]*planning)
+	plans := make([]*planning, len(jobs))
+	letPlanGo := func(k int) {
+		p := plans[k]
+		if p == nil {
+			return
+		}
+		plans[k] = nil
+		p.left--
+		if p.left == 0 {
+			p.release()
+		}
+	}
+	defer func() {
+		for k := range plans {
+			letPlanGo(k)
+		}
+	}()
 	letGo := func(k int) {
 		if held[k] {
 			e.fetches.letGo(fetchHold{jobs[k].ref, jobs[k].offset})
@@ -430,6 +463,13 @@ func (e *Engine) fetchRound(ctx context.Context, req FetchRequest, out []Fetched
 	}
 	for k, job := range jobs {
 		if mark := marks[k]; mark.Err == nil && job.offset != mark.Watermarks.LogEndOffset {
+			p := locks[job.ref]
+			if p == nil {
+				p = &planning{release: e.logLocks.read(job.ref)}
+				locks[job.ref] = p
+			}
+			p.left++
+			plans[k] = p
 			e.fetches.hold(fetchHold{job.ref, job.offset})
 			held[k] = true
 		}
@@ -481,6 +521,10 @@ func (e *Engine) fetchRound(ctx context.Context, req FetchRequest, out []Fetched
 		default:
 			size, end, planErr = e.planRead(ctx, job, outcome.extents, int(budget), total, served)
 		}
+		// What the partition gives is worked out: a rewrite may go on now
+		// without changing the plan, as the hold keeps the records the
+		// plan names where they are.
+		letPlanGo(k)
 		outcome.extents = nil
 		if planErr != nil {
 			// The log could not be told of, or the offset is outside
@@ -586,6 +630,17 @@ func (h *fetchHolds) letGo(hold fetchHold) {
 	if len(h.at[hold.ref]) == 0 {
 		delete(h.at, hold.ref)
 	}
+}
+
+// count is how many holds there are, over every partition.
+func (h *fetchHolds) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, at := range h.at {
+		n += len(at)
+	}
+	return n
 }
 
 // lowest is the lowest offset held in the partition, and whether any is.

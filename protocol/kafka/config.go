@@ -44,8 +44,9 @@ type Config struct {
 	// address other than the one it listens on. By default the address a
 	// request comes in on is given.
 	AdvertisedListener string
-	// MaxFrameBytes is the largest request a connection may send, its
-	// length prefix included. The default is 100 MiB, which is Kafka's.
+	// MaxFrameBytes is the largest request a connection may send, not
+	// counting its four-byte length prefix. The default is 100 MiB, which
+	// is Kafka's.
 	MaxFrameBytes int
 	// PreAuthMaxFrameBytes is the largest request until a connection has
 	// authenticated, so that a stranger cannot have a large one read.

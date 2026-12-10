@@ -122,6 +122,18 @@ keys of the partition, which is what the answer needs, and not its values;
 the window is `compactReadBytes`, a variable so a test can shrink it and
 exercise the seams.
 
+**A read's plan is kept from maintenance.** What a read is to give is kept
+where it is, from the batch the read is at until the answer is closed.
+Retention, compaction and `DeleteRecords` ask where the lowest such hold is
+before they move a log's start or rewrite a window, and stop before the batch
+it names. The question and the rewrite are taken under a per-partition lock
+that a read takes for reading from before it registers its hold until it has
+planned what it gives, so a hold registered while a rewrite is between
+windows is either seen by the next window or waits for the rewrite and plans
+over the log as it is left. An explicit `DeleteRecords` is held back the same
+way; its answer's low watermark says where the log actually starts, which may
+be below the offset asked for.
+
 **A stream's log is a file of its own.** The catalog database (`PATH`) holds
 what is small and broker-wide — streams, their configuration, consumer groups
 and committed offsets, producer IDs, users and settings — while each stream's

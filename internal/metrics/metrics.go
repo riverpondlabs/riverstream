@@ -22,6 +22,17 @@ type Registry struct {
 
 	mu   sync.Mutex
 	apis map[string]*api
+
+	// gauges are the broker's state at a moment, which is set as it is
+	// read rather than counted.
+	gaugeMu sync.Mutex
+	gauges  map[string]gauge
+}
+
+// gauge is one of the broker's values at a moment, with what it means.
+type gauge struct {
+	help  string
+	value float64
 }
 
 // api is the count of one API's requests.
@@ -66,6 +77,25 @@ func (r *Registry) Request(name string, read, written int, took time.Duration, f
 	a.tookNanos.Add(took.Nanoseconds())
 }
 
+// SetGauge records one of the broker's values at a moment, with the line that
+// says what it is. A value read again replaces the last.
+func (r *Registry) SetGauge(name, help string, value float64) {
+	r.gaugeMu.Lock()
+	defer r.gaugeMu.Unlock()
+	if r.gauges == nil {
+		r.gauges = map[string]gauge{}
+	}
+	r.gauges[name] = gauge{help: help, value: value}
+}
+
+// Gauge returns the value of a gauge, and whether it was set.
+func (r *Registry) Gauge(name string) (float64, bool) {
+	r.gaugeMu.Lock()
+	defer r.gaugeMu.Unlock()
+	g, ok := r.gauges[name]
+	return g.value, ok
+}
+
 // of is the API's count, made the first time the API is seen of.
 func (r *Registry) of(name string) *api {
 	r.mu.Lock()
@@ -104,6 +134,8 @@ type Stats struct {
 	BytesWritten  int64     `json:"bytes_written_total"`
 	UptimeSeconds float64   `json:"uptime_seconds"`
 	APIs          []APIStat `json:"apis"`
+	// Gauges are the broker's values at the moment, by name.
+	Gauges map[string]float64 `json:"gauges,omitempty"`
 }
 
 // Snapshot is the counts at the moment, with the APIs by name.
@@ -120,6 +152,14 @@ func (r *Registry) Snapshot() Stats {
 		Open:          r.open.Load(),
 		UptimeSeconds: r.Uptime().Seconds(),
 	}
+	r.gaugeMu.Lock()
+	if len(r.gauges) > 0 {
+		out.Gauges = make(map[string]float64, len(r.gauges))
+		for name, g := range r.gauges {
+			out.Gauges[name] = g.value
+		}
+	}
+	r.gaugeMu.Unlock()
 	for i, name := range names {
 		a := APIStat{
 			API:          name,
@@ -188,6 +228,18 @@ riverstream_connections_open %d
 		_, err := fmt.Fprintf(w, "riverstream_request_bytes_total{api=%q,direction=%q} %d\nriverstream_request_bytes_total{api=%q,direction=%q} %d\n",
 			a.API, "read", a.BytesRead, a.API, "written", a.BytesWritten)
 		if err != nil {
+			return err
+		}
+	}
+	r.gaugeMu.Lock()
+	names := slices.Sorted(maps.Keys(r.gauges))
+	gauges := make(map[string]gauge, len(r.gauges))
+	maps.Copy(gauges, r.gauges)
+	r.gaugeMu.Unlock()
+	for _, name := range names {
+		g := gauges[name]
+		if _, err := fmt.Fprintf(w, "# HELP riverstream_%s %s\n# TYPE riverstream_%s gauge\nriverstream_%s %g\n",
+			name, g.help, name, name, g.value); err != nil {
 			return err
 		}
 	}

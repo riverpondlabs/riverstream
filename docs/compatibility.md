@@ -93,7 +93,9 @@ than fetches, or to avoid by giving the rest a connection of their own.
   from the configuration file.
 - **DeleteRecords** can cut inside a batch: Kafka keeps whole segments, this
   keeps the rest of the batch as a batch of its own. The records a client
-  sees are the same.
+  sees are the same. A removal stops at the batch a read still has to give,
+  as retention does; the answer's low watermark says where the log starts,
+  which may be below the offset asked for.
 - **DescribeGroups** tells a group that does not exist as `Dead`, with no
   error, as Kafka does since 2.x.
 - A `DeleteRecords` or `ListOffsets` on a partition that does not exist is

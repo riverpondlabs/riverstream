@@ -117,7 +117,12 @@ func (e *Engine) expireByTime(ctx context.Context, ref domain.PartitionRef, rete
 	if !found {
 		start = w.LogEndOffset
 	}
-	// A read that still has records to give keeps them where they are.
+	// A read that still has records to give keeps them where they are. The
+	// partition is held for writing from the question to the truncation, so
+	// that a read registering its hold meanwhile either is seen here or
+	// waits and plans over the log as the truncation leaves it.
+	release := e.logLocks.write(ref)
+	defer release()
 	if start, err = e.keptFrom(ctx, ref, start); err != nil {
 		return err
 	}
@@ -192,7 +197,11 @@ walk:
 	if batches == 0 {
 		return nil
 	}
-	// A read that still has records to give keeps them where they are.
+	// A read that still has records to give keeps them where they are. The
+	// partition is held for writing from the question to the truncation, as
+	// it is for retention by time.
+	release := e.logLocks.write(ref)
+	defer release()
 	if start, err = e.keptFrom(ctx, ref, start); err != nil {
 		return err
 	}
@@ -252,10 +261,11 @@ func (e *Engine) compact(ctx context.Context, ref domain.PartitionRef) error {
 	if active <= w.LogStartOffset {
 		return nil
 	}
-	if err := e.rewriteBefore(ctx, ref, w, active, latest); err != nil {
+	completed, err := e.rewriteBefore(ctx, ref, w, active, latest)
+	if err != nil {
 		return err
 	}
-	if active == end {
+	if active == end && completed {
 		e.compacted.left(ref, w)
 	}
 	return nil
@@ -267,15 +277,23 @@ func (e *Engine) compact(ctx context.Context, ref domain.PartitionRef) error {
 // at once, so that many small batches of a few surviving records each become
 // a few large ones. A window where every record survives is left as it is.
 // latest is where each key's latest record is.
-func (e *Engine) rewriteBefore(ctx context.Context, ref domain.PartitionRef, w domain.Watermarks, active int64, latest map[string]int64) error {
+//
+// A read that has to give records from the window keeps the window as it is.
+// The window's question where the lowest hold is and its rewrite are taken
+// under the partition's lock for writing, so that a read planning meanwhile
+// either is seen or plans over the window as the rewrite leaves it. A pass
+// stopped by a read reports false, so that it is not left as done: the next
+// pass rewrites from where this one stopped. A window is not cut in two for a
+// read, as a read's records are kept whole from the batch it is at.
+func (e *Engine) rewriteBefore(ctx context.Context, ref domain.PartitionRef, w domain.Watermarks, active int64, latest map[string]int64) (bool, error) {
 	offset := w.LogStartOffset
 	for offset < active {
 		data, err := e.store.Read(ctx, ref, offset, domain.ReadLimit{MaxBytes: compactReadBytes, MinOneBatch: true})
 		if err != nil {
-			return err
+			return false, err
 		}
 		if len(data.Batches) == 0 {
-			return nil
+			return true, nil
 		}
 		// The window ends at the active batch at the latest: it is
 		// never rewritten.
@@ -288,7 +306,7 @@ func (e *Engine) rewriteBefore(ctx context.Context, ref domain.PartitionRef, w d
 			if cut == 0 {
 				// The window starts at the active batch: the
 				// rest of the log is never cleaned.
-				return nil
+				return true, nil
 			}
 			batches = batches[:cut]
 		}
@@ -299,7 +317,7 @@ func (e *Engine) rewriteBefore(ctx context.Context, ref domain.PartitionRef, w d
 		for _, b := range batches {
 			surviving, err := e.surviving(b, latest)
 			if err != nil {
-				return err
+				return false, err
 			}
 			before += int(b.LastOffset()-b.BaseOffset()) + 1
 			kept = append(kept, surviving...)
@@ -309,12 +327,26 @@ func (e *Engine) rewriteBefore(ctx context.Context, ref domain.PartitionRef, w d
 			offset = windowEnd
 			continue
 		}
-		if err := e.store.Replace(ctx, ref, offset, windowEnd, rebuild(kept)); err != nil {
-			return err
+		release := e.logLocks.write(ref)
+		bound, err := e.keptFrom(ctx, ref, windowEnd)
+		if err != nil {
+			release()
+			return false, err
+		}
+		if bound < windowEnd {
+			// A read has records to give from the window: it stays
+			// whole, and the pass stops here.
+			release()
+			return false, nil
+		}
+		err = e.store.Replace(ctx, ref, offset, windowEnd, rebuild(kept))
+		release()
+		if err != nil {
+			return false, err
 		}
 		offset = windowEnd
 	}
-	return nil
+	return true, nil
 }
 
 // minCompactable is how much of a compacted partition must be records no

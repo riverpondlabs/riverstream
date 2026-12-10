@@ -42,6 +42,34 @@ func TestRegistryCounts(t *testing.T) {
 	}
 }
 
+func TestGauges(t *testing.T) {
+	r := New()
+	r.SetGauge("streams", "Streams the broker holds.", 3)
+	r.SetGauge("streams", "Streams the broker holds.", 4)
+	if v, ok := r.Gauge("streams"); !ok || v != 4 {
+		t.Errorf("Gauge(streams) = %v, %t; want 4, true", v, ok)
+	}
+	if _, ok := r.Gauge("nothing"); ok {
+		t.Errorf("a gauge that was never set is there")
+	}
+	if s := r.Snapshot(); s.Gauges["streams"] != 4 {
+		t.Errorf("the snapshot has gauges %v", s.Gauges)
+	}
+	var out bytes.Buffer
+	if err := r.WritePrometheus(&out); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"# HELP riverstream_streams Streams the broker holds.",
+		"# TYPE riverstream_streams gauge",
+		"riverstream_streams 4",
+	} {
+		if !strings.Contains(out.String(), want+"\n") {
+			t.Errorf("the output lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
 func TestWritePrometheus(t *testing.T) {
 	r := New()
 	r.ConnectionOpened()

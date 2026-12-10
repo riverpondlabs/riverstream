@@ -33,6 +33,10 @@ type Engine struct {
 	// fetches is where reads still have records to give in each partition,
 	// which retention and compaction leave where they are.
 	fetches fetchHolds
+	// logLocks orders a read's planning of a partition against a rewrite of
+	// its log, so that a hold registered while a rewrite is underway is
+	// either seen by it or waits for it.
+	logLocks logLocks
 	// locks serializes reading and changing one stream's configuration, so
 	// that a read does not cache a value an alter is replacing, without
 	// holding up every other stream. A stream is locked while it is asked
@@ -229,6 +233,21 @@ func (e *Engine) StorageLocation() (store.Location, bool) {
 		return l.Location(), true
 	}
 	return store.Location{}, false
+}
+
+// OpenLogFiles is how many stream log files the backend holds open, and
+// whether it can say: a backend that keeps its logs in memory holds none.
+func (e *Engine) OpenLogFiles() (int, bool) {
+	if l, ok := store.AsLogFileStore(e.store); ok {
+		return l.OpenLogFiles(), true
+	}
+	return 0, false
+}
+
+// FetchHolds is how many reads are keeping a partition's records where they
+// are, having them still to give. It is for the operations endpoint.
+func (e *Engine) FetchHolds() int {
+	return e.fetches.count()
 }
 
 // Close ends what the engine has in hand: the requests the consumer group

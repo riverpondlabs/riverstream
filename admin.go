@@ -102,12 +102,45 @@ func (b *Broker) serveHealth(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
-// serveMetrics writes what the broker has counted, as Prometheus reads it.
-func (b *Broker) serveMetrics(w http.ResponseWriter, _ *http.Request) {
+// serveMetrics writes what the broker has counted and what it holds now, as
+// Prometheus reads them.
+func (b *Broker) serveMetrics(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	b.collectGauges(ctx)
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	if err := b.metrics.WritePrometheus(w); err != nil {
 		// The client is gone: nothing more can be said to it.
 		b.logger.Debug("the metrics were not written", "err", err)
+	}
+}
+
+// collectGauges fills the registry with what the broker holds at the moment.
+// The engine and the storage are the authority for these, and a scrape is
+// rare enough to ask them. A value that cannot be had is left as it was, and
+// one that cannot be had at all is not set: a gauge that was never set is
+// absent rather than zero.
+func (b *Broker) collectGauges(ctx context.Context) {
+	if streams, err := b.engine.ListStreams(ctx, nil); err == nil {
+		var partitions int64
+		for _, s := range streams {
+			partitions += int64(s.Partitions)
+		}
+		b.metrics.SetGauge("streams", "Streams the broker holds.", float64(len(streams)))
+		b.metrics.SetGauge("partitions", "Partitions the broker's streams hold.", float64(partitions))
+	}
+	if groups, err := b.engine.Coordinator().List(ctx, nil); err == nil {
+		b.metrics.SetGauge("groups", "Consumer groups the broker holds.", float64(len(groups)))
+	}
+	b.metrics.SetGauge("fetch_holds", "Reads keeping a partition's records where they are.", float64(b.engine.FetchHolds()))
+	if files, ok := b.engine.OpenLogFiles(); ok {
+		b.metrics.SetGauge("open_stream_files", "Stream log files the storage holds open.", float64(files))
+	}
+	m := b.engine.Maintenance()
+	b.metrics.SetGauge("maintenance_runs", "Retention and compaction passes the broker has run.", float64(m.Runs))
+	b.metrics.SetGauge("maintenance_failures", "Retention and compaction passes that ended in an error.", float64(m.Failures))
+	if m.Vacuum.ReclaimableBytes >= 0 {
+		b.metrics.SetGauge("reclaimable_bytes", "Bytes a vacuum would give back, as last measured.", float64(m.Vacuum.ReclaimableBytes))
 	}
 }
 

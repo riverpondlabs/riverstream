@@ -50,9 +50,9 @@ type Server interface {
 // names its limit, and one that forgets to lets nothing in rather than
 // everything.
 type FrameLimits struct {
-	// MaxBytes is the largest frame, its length prefix included, that a
-	// connection may send. A larger one ends the connection. Zero allows
-	// none.
+	// MaxBytes is the largest frame, not counting its four-byte length
+	// prefix, that a connection may send. A larger one ends the connection.
+	// Zero allows none.
 	MaxBytes int
 	// IdleTimeout is how long a connection may go before it starts a
 	// frame. Zero lets it go for good.

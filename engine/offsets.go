@@ -107,45 +107,68 @@ type DeleteRecordsResult struct {
 // partition's log end, or below -1, removes nothing and is an error. An
 // offset at or below the partition's lowest offset removes nothing and is
 // not an error.
+//
+// A read that still has records to give from before the offset keeps them:
+// the removal stops at the batch the read is at, and LowWatermark is where
+// the log starts afterwards, which an active read may have kept below the
+// offset asked for. A read whose records are at or after the offset holds
+// nothing back.
 func (e *Engine) DeleteRecords(ctx context.Context, stream string, partitions []DeleteRecordsPartition) []DeleteRecordsResult {
 	results := make([]DeleteRecordsResult, len(partitions))
 	for i, p := range partitions {
-		result := DeleteRecordsResult{Partition: p.Partition, LowWatermark: -1}
-		if p.Offset < -1 {
-			result.Err = errors.New(errors.OffsetOutOfRange, "offset %d", p.Offset)
-			results[i] = result
-			continue
-		}
-		ref := domain.PartitionRef{Stream: stream, Partition: p.Partition}
-		w, err := e.store.Watermarks(ctx, ref)
-		if err != nil {
-			result.Err = err
-			results[i] = result
-			continue
-		}
-		// -1 empties the partition: every record there is goes.
-		keep := p.Offset
-		if keep == -1 {
-			keep = w.LogEndOffset
-		}
-		switch {
-		case keep > w.LogEndOffset:
-			result.Err = errors.New(errors.OffsetOutOfRange, "offset %d is beyond the log end offset %d", p.Offset, w.LogEndOffset)
-		case keep <= w.LogStartOffset:
-			// Nothing is below the offset, so the log stays as it
-			// is.
-			result.LowWatermark = w.LogStartOffset
-		default:
-			after, err := e.store.Truncate(ctx, ref, keep)
-			if err != nil {
-				result.Err = err
-			} else {
-				result.LowWatermark = after.LogStartOffset
-			}
-		}
-		results[i] = result
+		results[i] = e.deleteRecords(ctx, stream, p)
 	}
 	return results
+}
+
+// deleteRecords removes the records of one partition below an offset.
+func (e *Engine) deleteRecords(ctx context.Context, stream string, p DeleteRecordsPartition) DeleteRecordsResult {
+	result := DeleteRecordsResult{Partition: p.Partition, LowWatermark: -1}
+	if p.Offset < -1 {
+		result.Err = errors.New(errors.OffsetOutOfRange, "offset %d", p.Offset)
+		return result
+	}
+	ref := domain.PartitionRef{Stream: stream, Partition: p.Partition}
+	// The partition is held for writing from where its log is asked about
+	// to the removal, so that a read registering its hold meanwhile either
+	// is seen by keptFrom or waits and plans over the log as the removal
+	// leaves it.
+	release := e.logLocks.write(ref)
+	defer release()
+	w, err := e.store.Watermarks(ctx, ref)
+	if err != nil {
+		result.Err = err
+		return result
+	}
+	// -1 empties the partition: every record there is goes.
+	keep := p.Offset
+	if keep == -1 {
+		keep = w.LogEndOffset
+	}
+	switch {
+	case keep > w.LogEndOffset:
+		result.Err = errors.New(errors.OffsetOutOfRange, "offset %d is beyond the log end offset %d", p.Offset, w.LogEndOffset)
+	case keep <= w.LogStartOffset:
+		// Nothing is below the offset, so the log stays as it is.
+		result.LowWatermark = w.LogStartOffset
+	default:
+		if keep, err = e.keptFrom(ctx, ref, keep); err != nil {
+			result.Err = err
+			return result
+		}
+		if keep <= w.LogStartOffset {
+			// A read still has every record below the offset to give.
+			result.LowWatermark = w.LogStartOffset
+			return result
+		}
+		after, err := e.store.Truncate(ctx, ref, keep)
+		if err != nil {
+			result.Err = err
+		} else {
+			result.LowWatermark = after.LogStartOffset
+		}
+	}
+	return result
 }
 
 // InitProducerID gives an idempotent producer its id. A producer starts at

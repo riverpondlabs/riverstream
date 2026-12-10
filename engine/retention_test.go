@@ -5,6 +5,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/riverpondlabs/riverstream/domain"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/record"
+	"github.com/riverpondlabs/riverstream/store"
 	"github.com/riverpondlabs/riverstream/store/mem"
 )
 
@@ -301,6 +303,66 @@ func TestCompactionWaitsForAReadThatHasRecordsToGive(t *testing.T) {
 	records, _ := read(ctx, t, e, "compact", 0, 2)
 	if got, want := offsets(records), []int64{2, 4, 5, 6}; !equalInts(got, want) {
 		t.Errorf("after the read is closed the records are at %v, want %v", got, want)
+	}
+}
+
+// pausedReplace is a store whose first Replace waits until it is released, so
+// that a test can have a read start while a window is being rewritten.
+type pausedReplace struct {
+	store.Store
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (p *pausedReplace) Replace(ctx context.Context, ref domain.PartitionRef, from, to int64, batches []*record.Batch) error {
+	p.once.Do(func() { close(p.entered) })
+	<-p.release
+	return p.Store.Replace(ctx, ref, from, to, batches)
+}
+
+// A read that starts while a window is being rewritten plans after it, over
+// the log as the rewrite leaves it, rather than planning the window's records
+// as they were before.
+func TestAReadPlansAfterARewriteInFlight(t *testing.T) {
+	ctx := context.Background()
+	paused := &pausedReplace{Store: mem.New(), entered: make(chan struct{}), release: make(chan struct{})}
+	e, err := New(Config{}, paused)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	create(ctx, t, e, "compact", 1, map[string]string{"cleanup.policy": "compact"})
+	produce(ctx, t, e, "compact", 0,
+		keyed(2), // 0: k0, 1: k1
+		mustBuild(record.NewBuilder().Add(0, 0, []byte("k0"), []byte("v0 again"), nil).Add(1, 0, []byte("k2"), []byte("v2"), nil), 0, 1000), // 2: k0 again, 3: k2
+		keyedBy("k3", 2), // 4 and 5: the active batch
+	)
+
+	swept := make(chan error, 1)
+	go func() { swept <- e.SweepRetention(ctx) }()
+	<-paused.entered
+
+	fetched := make(chan *Fetched, 1)
+	go func() { fetched <- e.Fetch(ctx, readFrom("compact", 0, 1)) }()
+	select {
+	case got := <-fetched:
+		got.Close()
+		t.Fatal("a read planned while a window was being rewritten")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(paused.release)
+	if err := <-swept; err != nil {
+		t.Fatalf("SweepRetention: %v", err)
+	}
+	got := <-fetched
+	defer got.Close()
+	p := got.Streams[0].Partitions[0]
+	if p.Err != nil {
+		t.Fatalf("the read under the rewrite: %v", p.Err)
+	}
+	if _, err := p.Batches().ReadAll(ctx); err != nil {
+		t.Errorf("the read gives what the rewritten log holds: %v", err)
 	}
 }
 

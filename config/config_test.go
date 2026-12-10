@@ -427,6 +427,7 @@ func TestEveryConfigFieldComesFromTheFile(t *testing.T) {
 	// its prefix, which covers every leaf under it.
 	unsettable := map[string]string{
 		"Engine.MaxDecodedBytes":                   "the engine's own limit; a file does not reach it yet",
+		"Engine.MaxDecodedBytesPerRequest":         "the engine's own limit; a file does not reach it yet",
 		"Engine.MaintenanceInterval":               "the engine's own limit; a file does not reach it yet",
 		"Engine.MaxFetchWait":                      "the engine's own limit; a file does not reach it yet",
 		"Engine.MaxFetchBytes":                     "the engine's own limit; a file does not reach it yet",

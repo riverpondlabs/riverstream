@@ -80,6 +80,15 @@ type (
 		// takes.
 		Vacuum(ctx context.Context, minReclaim int64) (int64, error)
 	}
+
+	// LogFileStore is a backend that keeps each stream's log in a file of
+	// its own, and can say how many of those files it holds open now. It is
+	// what the operations endpoint reads its open-file gauge from.
+	LogFileStore interface {
+		// OpenLogFiles is how many stream log files the backend holds open
+		// now.
+		OpenLogFiles() int
+	}
 )
 
 // Location is where a backend keeps its data.
@@ -112,4 +121,10 @@ func AsLocationStore(s Store) (LocationStore, bool) {
 func AsVacuumStore(s Store) (VacuumStore, bool) {
 	v, ok := s.(VacuumStore)
 	return v, ok
+}
+
+// AsLogFileStore returns the backend's LogFileStore, and whether it has one.
+func AsLogFileStore(s Store) (LogFileStore, bool) {
+	l, ok := s.(LogFileStore)
+	return l, ok
 }

@@ -79,15 +79,18 @@ func (e *Engine) Produce(ctx context.Context, req ProduceRequest) []StreamResult
 	// A produce in flight is traffic, which a vacuum waits out.
 	e.lastAppend.Store(time.Now().UnixNano())
 	results := make([]StreamResult, len(req.Streams))
+	// What decoding the request's records may occupy is spent over all of
+	// its batches, so that many batches cannot each spend the bound of one.
+	decoded := e.cfg.MaxDecodedBytesPerRequest
 	for i, s := range req.Streams {
 		// Every batch of a stream is checked against the same moment.
 		now := time.Now()
-		results[i] = e.produceStream(ctx, s, now)
+		results[i] = e.produceStream(ctx, s, now, &decoded)
 	}
 	return results
 }
 
-func (e *Engine) produceStream(ctx context.Context, s ProduceStream, now time.Time) StreamResult {
+func (e *Engine) produceStream(ctx context.Context, s ProduceStream, now time.Time, decoded *int) StreamResult {
 	result := StreamResult{Name: s.Name, Partitions: make([]PartitionResult, len(s.Partitions))}
 	settings, err := e.settingsOf(ctx, s.Name)
 	if stderrors.Is(err, errors.UnknownStream) && e.cfg.AutoCreateStreamsOnProduce && canCreateOnDemand(s.Name) {
@@ -108,19 +111,19 @@ func (e *Engine) produceStream(ctx context.Context, s ProduceStream, now time.Ti
 		return result
 	}
 	for i, p := range s.Partitions {
-		result.Partitions[i] = e.producePartition(ctx, s.Name, p, settings, now)
+		result.Partitions[i] = e.producePartition(ctx, s.Name, p, settings, now, decoded)
 	}
 	return result
 }
 
-func (e *Engine) producePartition(ctx context.Context, stream string, p ProducePartition, s streamSettings, now time.Time) PartitionResult {
+func (e *Engine) producePartition(ctx context.Context, stream string, p ProducePartition, s streamSettings, now time.Time, decoded *int) PartitionResult {
 	if len(p.Batches) == 0 {
 		return failedPartition(errors.New(errors.InvalidRecord, "there is no batch"))
 	}
 	// Nothing is appended until every batch has been checked.
 	appended := make([]*record.Batch, len(p.Batches))
 	for i, batch := range p.Batches {
-		checked, err := e.checkBatch(batch, s, now)
+		checked, err := e.checkBatch(batch, s, now, decoded)
 		if err != nil {
 			return failedPartition(err)
 		}
@@ -152,8 +155,10 @@ func (e *Engine) producePartition(ctx context.Context, stream string, p ProduceP
 
 // checkBatch returns the batch as it is appended, once it has been checked
 // against the stream's settings, and stamped when the log stamps its own
-// time. now is the time the log gives it.
-func (e *Engine) checkBatch(batch *record.Batch, s streamSettings, now time.Time) (*record.Batch, error) {
+// time. now is the time the log gives it. decoded is what is left of the
+// produce request's budget for decoded records, which what this batch decodes
+// to is taken from.
+func (e *Engine) checkBatch(batch *record.Batch, s streamSettings, now time.Time, decoded *int) (*record.Batch, error) {
 	switch {
 	case batch == nil:
 		return nil, errors.New(errors.InvalidRecord, "there is no batch")
@@ -167,10 +172,18 @@ func (e *Engine) checkBatch(batch *record.Batch, s streamSettings, now time.Time
 		return nil, errors.New(errors.InvalidRecord, "it names producer %d without an epoch and a sequence", batch.ProducerID())
 	}
 
-	records, err := batch.RecordsLimit(e.cfg.MaxDecodedBytes)
+	limit := min(e.cfg.MaxDecodedBytes, *decoded)
+	if limit <= 0 {
+		return nil, errors.New(errors.RecordTooLarge, "the request's records decode to more than %d bytes", e.cfg.MaxDecodedBytesPerRequest)
+	}
+	records, cost, err := batch.RecordsLimitCost(limit)
 	if err != nil {
+		if stderrors.Is(err, record.ErrTooLarge) && limit < e.cfg.MaxDecodedBytes {
+			return nil, errors.New(errors.RecordTooLarge, "the request's records decode to more than %d bytes", e.cfg.MaxDecodedBytesPerRequest)
+		}
 		return nil, decodeError(err)
 	}
+	*decoded -= cost
 	// The header says how many records there are, and the records have
 	// to agree.
 	if len(records) == 0 || int64(len(records)) != int64(batch.LastOffsetDelta())+1 {

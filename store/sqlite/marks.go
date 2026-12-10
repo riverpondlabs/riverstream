@@ -66,9 +66,9 @@ func (m *marks) written(name string) {
 	}
 }
 
-// forget drops what is remembered of a stream, which is deleted. Asked for
-// again, the name is looked up in the catalog again, as a stream made since
-// with the same name is another stream.
+// forget drops what is remembered of a name, which is deleted, or which was
+// asked for and is no stream's. Asked for again, the name is looked up in the
+// catalog again, as a stream made since with the same name is another stream.
 func (m *marks) forget(name string) {
 	m.mu.Lock()
 	delete(m.streams, name)
@@ -157,16 +157,8 @@ func (s *streamMarks) remembered() *streamRows {
 // read, taken once the file is open and made: a write that commits from then
 // on is counted after them, and makes them stale.
 func (b *Backend) readMarks(ctx context.Context, s *streamMarks, name string) (*streamRows, error) {
-	if s.partitions == 0 {
-		found, err := b.streamsOf(ctx, []string{name})
-		if err != nil {
-			return nil, err
-		}
-		catalogued, ok := found[name]
-		if !ok {
-			return nil, errors.New(errors.UnknownStream, "stream %q", name)
-		}
-		s.id, s.partitions = catalogued.id, catalogued.partitions
+	if err := b.resolveStream(ctx, s, name); err != nil {
+		return nil, err
 	}
 	db, done, err := b.logs.hold(ctx, stream{id: s.id, name: name, partitions: s.partitions}, false)
 	if err != nil {

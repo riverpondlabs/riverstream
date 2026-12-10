@@ -739,8 +739,9 @@ func TestAReadThatWaitsKeepsWhatItsLastRoundPlanned(t *testing.T) {
 	})
 }
 
-// What a read has to give is kept where it is, so only an explicit deletion
-// changes the log under a read. A read whose log is not as it planned fails,
+// What a read has to give is kept where it is, so only a log changed behind
+// the engine's back, as another process working on the backend would change
+// it, changes under a read. A read whose log is not as it planned fails,
 // rather than give other than what it worked out to.
 func TestAReadFailsWhenTheLogIsChangedUnderIt(t *testing.T) {
 	ctx := context.Background()

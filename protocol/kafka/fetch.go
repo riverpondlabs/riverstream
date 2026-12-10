@@ -87,10 +87,22 @@ type fetchBody struct {
 	// partition whose records came in more windows than one has no set
 	// here: its set is made again as it is written. And pending is the set
 	// to give next.
-	sets    [][]byte
-	sizes   []int
-	pending []byte
+	sets [][]byte
+	// keptSets is how many bytes of sets are in sets, which
+	// maxKeptMessageSets bounds.
+	keptSets int
+	sizes    []int
+	pending  []byte
 }
+
+// maxKeptMessageSets bounds how much of an answer read by a consumer before
+// version 4 is kept from being measured to being written. The set of a
+// partition whose records came in one window is kept to be written as it was
+// measured; a set that would take the kept sets past this many bytes is let
+// go instead, and made again as it is written. That reads the records twice,
+// but an answer for a consumer that asks for much does not hold all of its
+// sets at once. It is a variable so that a test can shrink it.
+var maxKeptMessageSets = 8 << 20
 
 // The phases of an answer.
 const (
@@ -166,11 +178,16 @@ func (f *fetchBody) messageSet(p *engine.FetchedPartition, at int) (int, error) 
 	size := len(sets)
 	window, err = r.NextWindow(f.ctx)
 	if err == io.EOF {
-		// The records came in one window.
+		// The records came in one window. The set is kept to be written
+		// from here when the answer has room for it, and made again from
+		// the records as it is written otherwise.
 		if sets == nil {
 			sets = []byte{}
 		}
-		f.sets[at] = sets
+		if f.keptSets+len(sets) <= maxKeptMessageSets {
+			f.sets[at] = sets
+			f.keptSets += len(sets)
+		}
 		return size, nil
 	}
 	for err == nil {

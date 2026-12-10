@@ -325,12 +325,20 @@ func (b *Batch) Records() ([]Record, error) {
 // header. A compressed batch that would decode to more than that fails with
 // ErrTooLarge rather than allocating it.
 func (b *Batch) RecordsLimit(limit int) ([]Record, error) {
+	records, _, err := b.RecordsLimitCost(limit)
+	return records, err
+}
+
+// RecordsLimitCost is RecordsLimit that also returns what the records occupy,
+// as the limit counts it. A caller that spends one budget over the batches of
+// a request has the cost to take from it.
+func (b *Batch) RecordsLimitCost(limit int) ([]Record, int, error) {
 	if limit <= 0 {
-		return nil, tooLarge(limit)
+		return nil, 0, tooLarge(limit)
 	}
 	body, err := decompress(b.raw[HeaderLen:], b.attributes.Codec(), limit)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	return b.decodeRecords(body, limit)
 }
@@ -405,32 +413,32 @@ type Header struct {
 
 // decodeRecords decodes the records of body, which is already decompressed,
 // and charges them against limit.
-func (b *Batch) decodeRecords(body []byte, limit int) ([]Record, error) {
+func (b *Batch) decodeRecords(body []byte, limit int) ([]Record, int, error) {
 	records := make([]Record, 0, min(len(body)/minRecordSize, maxPreallocRecords))
 	cost := len(body)
 	last := b.LastOffset()
 	for len(body) > 0 {
 		r, n, err := b.decodeRecord(body)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		body = body[n:]
 		cost += recordOverhead + headerOverhead*len(r.Headers)
 		if cost > limit {
-			return nil, tooLarge(limit)
+			return nil, 0, tooLarge(limit)
 		}
 		if r.Offset > last {
-			return nil, corruptf("record offset %d is past the last offset %d of the batch", r.Offset, last)
+			return nil, 0, corruptf("record offset %d is past the last offset %d of the batch", r.Offset, last)
 		}
 		records = append(records, r)
 	}
 	if int32(len(records)) != b.recordCount {
-		return nil, corruptf("%d records, where the header says %d", len(records), b.recordCount)
+		return nil, 0, corruptf("%d records, where the header says %d", len(records), b.recordCount)
 	}
 	if len(records) > 0 && !b.attributes.Control() && records[len(records)-1].Offset != last {
-		return nil, corruptf("the last record is at offset %d, not at the last offset %d of the batch", records[len(records)-1].Offset, last)
+		return nil, 0, corruptf("the last record is at offset %d, not at the last offset %d of the batch", records[len(records)-1].Offset, last)
 	}
-	return records, nil
+	return records, cost, nil
 }
 
 // decodeRecord decodes the record at the start of body and returns it with

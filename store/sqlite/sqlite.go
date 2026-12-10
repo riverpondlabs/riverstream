@@ -260,6 +260,11 @@ func open(ctx context.Context, path string, opt options) (*Backend, error) {
 	return b, nil
 }
 
+// OpenLogFiles is how many stream log files the backend holds open now.
+func (b *Backend) OpenLogFiles() int {
+	return b.logs.openCount()
+}
+
 // Ping reports whether the backend can serve a query.
 func (b *Backend) Ping(ctx context.Context) error {
 	if b.closed.Load() {

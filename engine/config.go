@@ -107,6 +107,12 @@ type Config struct {
 	// allocate, which a small compressed batch could otherwise exhaust.
 	// The default is that of the record package.
 	MaxDecodedBytes int
+	// MaxDecodedBytesPerRequest bounds what decoding the records of one
+	// produce request may allocate and decompress, across every batch it
+	// carries. A batch's own bound is MaxDecodedBytes; this one keeps a
+	// request of many batches from spending that bound once a batch. The
+	// default is a gibibyte.
+	MaxDecodedBytesPerRequest int
 	// MaintenanceInterval is how often records that have outlived their
 	// stream's retention are removed, and compacted streams are
 	// compacted. The default is 10 minutes.
@@ -155,23 +161,25 @@ const (
 	defaultVacuumIdle        = time.Minute
 	defaultVacuumMinReclaim  = 64 << 20
 	defaultMaxFetchWait      = 5 * time.Minute
+	defaultMaxDecodedPerReq  = 1 << 30
 )
 
 // DefaultConfig returns the config an engine gets when every field is zero.
 func DefaultConfig() Config {
 	return Config{
-		DefaultPartitions:   defaultPartitions,
-		MaxMessageBytes:     kafkaDefaultMaxMessageBytes,
-		Retention:           kafkaDefaultRetention,
-		MaxTimestampSkew:    defaultMaxTimestampSkew,
-		MaxTimestampLag:     defaultMaxTimestampLag,
-		MaxDecodedBytes:     record.DefaultMaxDecodedBytes,
-		MaintenanceInterval: defaultMaintenancePeriod,
-		VacuumInterval:      defaultVacuumInterval,
-		VacuumIdle:          defaultVacuumIdle,
-		VacuumMinReclaim:    defaultVacuumMinReclaim,
-		MaxFetchWait:        defaultMaxFetchWait,
-		MaxFetchBytes:       kafkaDefaultMaxFetchBytes,
+		DefaultPartitions:         defaultPartitions,
+		MaxMessageBytes:           kafkaDefaultMaxMessageBytes,
+		Retention:                 kafkaDefaultRetention,
+		MaxTimestampSkew:          defaultMaxTimestampSkew,
+		MaxTimestampLag:           defaultMaxTimestampLag,
+		MaxDecodedBytes:           record.DefaultMaxDecodedBytes,
+		MaxDecodedBytesPerRequest: defaultMaxDecodedPerReq,
+		MaintenanceInterval:       defaultMaintenancePeriod,
+		VacuumInterval:            defaultVacuumInterval,
+		VacuumIdle:                defaultVacuumIdle,
+		VacuumMinReclaim:          defaultVacuumMinReclaim,
+		MaxFetchWait:              defaultMaxFetchWait,
+		MaxFetchBytes:             kafkaDefaultMaxFetchBytes,
 	}
 }
 
@@ -195,6 +203,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxDecodedBytes == 0 {
 		c.MaxDecodedBytes = d.MaxDecodedBytes
+	}
+	if c.MaxDecodedBytesPerRequest == 0 {
+		c.MaxDecodedBytesPerRequest = d.MaxDecodedBytesPerRequest
 	}
 	if c.MaintenanceInterval == 0 {
 		c.MaintenanceInterval = d.MaintenanceInterval
@@ -231,6 +242,8 @@ func (c Config) Validate() error {
 		return stderrors.New("engine: TimestampType is neither CreateTime nor LogAppendTime")
 	case c.MaxDecodedBytes < 0:
 		return stderrors.New("engine: MaxDecodedBytes is negative")
+	case c.MaxDecodedBytesPerRequest < 0:
+		return stderrors.New("engine: MaxDecodedBytesPerRequest is negative")
 	case c.MaintenanceInterval < 0:
 		return stderrors.New("engine: MaintenanceInterval is negative")
 	case c.VacuumInterval < 0:

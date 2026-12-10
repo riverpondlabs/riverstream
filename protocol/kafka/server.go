@@ -89,7 +89,11 @@ type connection struct {
 
 // Handle serves a connection until the client closes it or the context ends.
 // A request in hand when the context ends is answered first: its work is
-// done with a context that does not end with it.
+// done with a context that does not end with it. A request that waits for
+// something else, such as a fetch waiting for records, is bounded by its own
+// wait and not by the client: one that goes away meanwhile leaves the work to
+// run to that bound, and the connection is closed when the answer cannot be
+// written.
 func (s *Server) Handle(ctx context.Context, netConn net.Conn) {
 	c := &connection{server: s, conn: netConn, session: &protocol.Session{}}
 	defer func() { _ = netConn.Close() }()

@@ -11,30 +11,43 @@ import (
 	"github.com/riverpondlabs/riverstream/errors"
 )
 
-// streamOf finds a stream in the catalog, and fails as an operation on its
-// log does when there is no such stream, or no such partition of it: the
-// catalog's count of a stream's partitions says which exist.
-func (b *Backend) streamOf(ctx context.Context, ref domain.PartitionRef) (stream, error) {
-	var s stream
-	err := query(ctx, b.catalog, func(tx *sql.Tx) error {
-		var raw []byte
-		err := tx.QueryRowContext(ctx, `select id, partitions from streams where name = ?`, ref.Stream).Scan(&raw, &s.partitions)
-		switch {
-		case stderrors.Is(err, sql.ErrNoRows):
-			return errors.New(errors.UnknownStream, "stream %q", ref.Stream)
-		case err != nil:
-			return wrap(err)
-		}
-		if s.id, err = idOf(raw, ref.Stream); err != nil {
-			return err
-		}
-		if ref.Partition < 0 || ref.Partition >= s.partitions {
-			return errors.New(errors.UnknownPartition, "partition %d of stream %q", ref.Partition, ref.Stream)
-		}
-		s.name = ref.Stream
+// streamOf finds a stream, from what is remembered of it when it has been
+// asked for before and from the catalog the first time. A stream's id and
+// count of partitions do not change while it exists, and what is remembered
+// is forgotten when it is deleted, so a call on a log looks the stream up in
+// the catalog once rather than on every call.
+func (b *Backend) streamOf(ctx context.Context, name string) (stream, error) {
+	s := b.marks.of(name)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := b.resolveStream(ctx, s, name); err != nil {
+		return stream{}, err
+	}
+	return stream{id: s.id, name: name, partitions: s.partitions}, nil
+}
+
+// resolveStream has the catalog's id and count of partitions for a stream
+// that is asked for the first time. It is called with the stream's marks
+// locked, so that the looks which find nothing remembered read the catalog
+// once.
+func (b *Backend) resolveStream(ctx context.Context, s *streamMarks, name string) error {
+	if s.partitions != 0 {
 		return nil
-	})
-	return s, err
+	}
+	found, err := b.streamsOf(ctx, []string{name})
+	if err != nil {
+		return err
+	}
+	catalogued, ok := found[name]
+	if !ok {
+		// A name that is no stream's is not remembered: clients may ask for
+		// any name, and remembering each would be what they asked for held
+		// for as long as the backend lives.
+		b.marks.forget(name)
+		return errors.New(errors.UnknownStream, "stream %q", name)
+	}
+	s.id, s.partitions = catalogued.id, catalogued.partitions
+	return nil
 }
 
 // streamsOf finds the streams named in the catalog in one read, each once. A
@@ -135,9 +148,12 @@ func (b *Backend) sweep(ctx context.Context) error {
 // it open for the next one; any other has it closed once nobody holds it,
 // unless a call that keeps it came meanwhile.
 func (b *Backend) log(ctx context.Context, ref domain.PartitionRef, keep bool) (*database, func(), error) {
-	s, err := b.streamOf(ctx, ref)
+	s, err := b.streamOf(ctx, ref.Stream)
 	if err != nil {
 		return nil, nil, err
+	}
+	if ref.Partition < 0 || ref.Partition >= s.partitions {
+		return nil, nil, errors.New(errors.UnknownPartition, "partition %d of stream %q", ref.Partition, ref.Stream)
 	}
 	return b.logs.hold(ctx, s, keep)
 }

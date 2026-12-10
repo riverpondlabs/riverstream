@@ -79,6 +79,35 @@ func TestProduceAppendsInOrderAndReportsOffsets(t *testing.T) {
 	}
 }
 
+// A produce request has one budget for what decoding its records may occupy,
+// spent over every batch it carries, rather than one budget a batch.
+func TestProduceSpendsOneDecodedBudgetOverItsBatches(t *testing.T) {
+	ctx := context.Background()
+	batch := mustBuild(record.NewBuilder().Add(0, 0, []byte("k"), bytes.Repeat([]byte("v"), 100), nil), 0, 1000)
+	_, cost, err := batch.RecordsLimitCost(1 << 20)
+	if err != nil {
+		t.Fatalf("RecordsLimitCost: %v", err)
+	}
+	e, _ := newEngine(t, Config{MaxDecodedBytes: 1 << 20, MaxDecodedBytesPerRequest: cost})
+	create(ctx, t, e, "orders", 1, nil)
+
+	// The first batch spends the request's budget, and the second has none
+	// left, so neither is appended.
+	result := e.Produce(ctx, ProduceRequest{Streams: []ProduceStream{{Name: "orders", Partitions: []ProducePartition{{Batches: []*record.Batch{batch, batch}}}}}})[0].Partitions[0]
+	if !stderrors.Is(result.Err, errors.RecordTooLarge) {
+		t.Errorf("two batches in one request: err = %v, want RecordTooLarge", result.Err)
+	}
+	if _, end := watermarks(ctx, t, e, "orders", 0); end != 0 {
+		t.Errorf("the request appended records: its log ends at %d", end)
+	}
+
+	// A request of one batch has the budget for it.
+	result = e.Produce(ctx, ProduceRequest{Streams: []ProduceStream{{Name: "orders", Partitions: []ProducePartition{{Batches: []*record.Batch{batch}}}}}})[0].Partitions[0]
+	if result.Err != nil || result.BaseOffset != 0 {
+		t.Errorf("one batch in a request = %+v", result)
+	}
+}
+
 func TestProduceReportsABatchItCannotTake(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()

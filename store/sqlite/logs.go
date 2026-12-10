@@ -75,6 +75,13 @@ func newLogPool(catalog *database, dir string, opt options) *logPool {
 	return &logPool{catalog: catalog, dir: dir, opt: opt, open: map[domain.ID]*openLog{}}
 }
 
+// openCount is how many stream files are open now.
+func (p *logPool) openCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.open)
+}
+
 // logFileSuffix ends the name of a stream's file.
 const logFileSuffix = ".db"
 

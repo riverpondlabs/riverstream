@@ -243,3 +243,28 @@ func TestADeletedStreamIsAskedOfTheCatalogAgain(t *testing.T) {
 		t.Errorf("Watermarks on the new stream told %+v, %v; want an empty log and no error", w, err)
 	}
 }
+
+func TestANameThatIsNoStreamsIsNotRemembered(t *testing.T) {
+	ctx := context.Background()
+	s := openFile(t)
+	ref := domain.PartitionRef{Stream: "nothing", Partition: 0}
+	for range 3 {
+		if _, err := s.Watermarks(ctx, ref); !stderrors.Is(err, errors.UnknownStream) {
+			t.Fatalf("Watermarks on a stream that is not there: err = %v, want UnknownStream", err)
+		}
+		s.marks.mu.RLock()
+		_, held := s.marks.streams[ref.Stream]
+		s.marks.mu.RUnlock()
+		if held {
+			t.Fatalf("the backend remembers the name %q, which is no stream's", ref.Stream)
+		}
+	}
+
+	// A stream made since under that name is found.
+	if _, err := s.CreateStream(ctx, domain.NewStream{Name: ref.Stream, Partitions: 1}); err != nil {
+		t.Fatalf("CreateStream: %v", err)
+	}
+	if w, err := s.Watermarks(ctx, ref); err != nil || w != (domain.Watermarks{}) {
+		t.Errorf("Watermarks on a stream made since told %+v, %v; want an empty log and no error", w, err)
+	}
+}

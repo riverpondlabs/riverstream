@@ -119,6 +119,40 @@ func TestDeleteRecords(t *testing.T) {
 	}
 }
 
+// An explicit removal stops where a read still has records to give, as
+// retention does, and says where the log starts afterwards.
+func TestDeleteRecordsKeepsWhatAReadHasToGive(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t, Config{})
+	create(ctx, t, e, "orders", 1, nil)
+	produce(ctx, t, e, "orders", 0, one("a", "1"), one("b", "2"), one("c", "3"))
+
+	// The read has records from 1 on to give, and keeps them where they
+	// are.
+	got := e.Fetch(ctx, readOrders(1))
+	result := e.DeleteRecords(ctx, "orders", []DeleteRecordsPartition{{Partition: 0, Offset: 3}})[0]
+	if result.Err != nil || result.LowWatermark != 1 {
+		t.Fatalf("DeleteRecords(3) under a read = %+v, want low watermark 1", result)
+	}
+	if start, end := watermarks(ctx, t, e, "orders", 0); start != 1 || end != 3 {
+		t.Errorf("under the read the log runs from %d to %d, want 1 to 3", start, end)
+	}
+	b, err := got.Streams[0].Partitions[0].Batches().Next(ctx)
+	if err != nil || b.BaseOffset() != 1 {
+		t.Fatalf("the read gives the batch at %v, err %v; want the batch at 1", b, err)
+	}
+	got.Close()
+
+	// With the read closed, the removal finishes.
+	result = e.DeleteRecords(ctx, "orders", []DeleteRecordsPartition{{Partition: 0, Offset: 3}})[0]
+	if result.Err != nil || result.LowWatermark != 3 {
+		t.Errorf("DeleteRecords(3) after the read = %+v, want low watermark 3", result)
+	}
+	if start, end := watermarks(ctx, t, e, "orders", 0); start != 3 || end != 3 {
+		t.Errorf("after the read the log runs from %d to %d, want 3 to 3", start, end)
+	}
+}
+
 func TestInitProducerID(t *testing.T) {
 	ctx := context.Background()
 	e, _ := newEngine(t, Config{})

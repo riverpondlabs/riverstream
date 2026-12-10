@@ -173,6 +173,11 @@ func codeOf(err error) errorCode {
 	case stderrors.Is(err, context.DeadlineExceeded), stderrors.Is(err, context.Canceled):
 		return errRequestTimedOut
 	case stderrors.Is(err, errors.Conflict):
+		// The conflicts a client is told of are a consumer group's,
+		// which another writer changed: its request is for a
+		// coordinator's client to retry. A read whose log changed under
+		// it fails the same way, but never reaches an answer: the
+		// answer's connection ends instead.
 		return errCoordinatorNotAvailable
 	default:
 		return errUnknownServerError
