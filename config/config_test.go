@@ -289,6 +289,127 @@ func TestLoadRefuses(t *testing.T) {
 	}
 }
 
+// A file names the storage either as a URL or as a backend by its name,
+// with its settings under the key of its name. The broker opens a URL, so
+// the latter is said as one, and only the named backend's settings are.
+func TestLoadStorageByBackend(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "stream")
+	yaml := `
+storage:
+  backend: pebble
+  pebble:
+    dir: ` + dir + `
+    sync: true
+    cache: 64MiB
+    memtable: 16777216
+  sqlite:
+    path: /nowhere/else.db
+    synchronous: full
+`
+	l, err := Load(withFile(t, yaml), env{}.lookup)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := "pebble:" + filepath.ToSlash(dir) + "?cache=64MiB&memtable=16777216&sync=true"
+	// A size is a number of bytes as much as a number with a unit, and the
+	// settings of a backend that is not named are nobody's.
+	if at, err := l.StorageURL(); err != nil || at != want {
+		t.Errorf("StorageURL = %q, %v; want %q", at, err, want)
+	}
+	if cfg, err := l.Broker(); err != nil || cfg.Storage.URL != want {
+		t.Errorf("the broker is told of the storage %q, %v; want %q", cfg.Storage.URL, err, want)
+	}
+
+	// The SQLite backend's settings, each as its URL's option.
+	yaml = `
+storage:
+  backend: sqlite
+  sqlite:
+    path: /var/lib/riverstream/db
+    busy_timeout: 2s
+    synchronous: full
+    max_open_conns: 4
+    max_open_streams: 16
+    stream_idle_timeout: 90s
+`
+	l, err = Load(withFile(t, yaml), env{}.lookup)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	// A duration is said as a URL says it: 90s is 1m30s.
+	if at, err := l.StorageURL(); err != nil || at != "sqlite:/var/lib/riverstream/db?busy_timeout=2s&max_open_conns=4&max_open_streams=16&stream_idle_timeout=1m30s&synchronous=full" {
+		t.Errorf("the storage is %q, %v; want the URL with each setting as its option", at, err)
+	}
+	// A backend with nothing said of it is opened as its defaults have it,
+	// and the one in memory is named and nothing more.
+	for backend, path := range map[string]string{"sqlite": "/var/lib/riverstream/db", "pebble": dir} {
+		l, err = Load(withFile(t, "storage:\n  backend: "+backend+"\n  "+backend+":\n    "+map[string]string{"sqlite": "path", "pebble": "dir"}[backend]+": "+path+"\n"), env{}.lookup)
+		if err != nil {
+			t.Fatalf("Load %s: %v", backend, err)
+		}
+		if at, err := l.StorageURL(); err != nil || at != backend+":"+filepath.ToSlash(path) {
+			t.Errorf("the %s storage is %q, %v; want %q", backend, at, err, backend+":"+filepath.ToSlash(path))
+		}
+	}
+	if l, err = Load(withFile(t, "storage:\n  backend: memory\n"), env{}.lookup); err != nil {
+		t.Fatal(err)
+	}
+	if at, err := l.StorageURL(); err != nil || at != "memory://" {
+		t.Errorf("the memory storage is %q, %v; want memory://", at, err)
+	}
+
+	// A URL from the environment or the command line is the whole of the
+	// storage, in place of the backend the file named, and is told of.
+	vars := env{EnvStorage: "memory://"}
+	l, err = Load(withFile(t, yaml), vars.lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at, err := l.StorageURL(); err != nil || at != "memory://" || l.File.Storage.Backend != "" || len(l.Overridden) != 1 || l.Overridden[0] != EnvStorage {
+		t.Errorf("with the environment's URL: %q, %v, %+v, %q", at, err, l.File.Storage, l.Overridden)
+	}
+	flags := withFile(t, yaml)
+	flags.Storage = "sqlite:flag.db"
+	l, err = Load(flags, vars.lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at, err := l.StorageURL(); err != nil || at != "sqlite:flag.db" || len(l.Overridden) != 1 || l.Overridden[0] != "-storage" {
+		t.Errorf("with the command line's URL: %q, %v, %+v, %q", at, err, l.File.Storage, l.Overridden)
+	}
+}
+
+// A storage that is not one is refused: a URL and a backend written
+// together, a backend there is not, one named without where it is kept, and
+// a setting of a kind it is not.
+func TestLoadRefusesAStorageThatIsNotOne(t *testing.T) {
+	cases := map[string]string{
+		"a URL beside a backend": "storage:\n  url: memory://\n  backend: pebble\n  pebble:\n    dir: /x\n",
+		"a backend there is not": "storage:\n  backend: rocksdb\n",
+		"sqlite without a path":  "storage:\n  backend: sqlite\n",
+		"pebble without a dir":   "storage:\n  backend: pebble\n",
+		"a size that is not one": "storage:\n  backend: pebble\n  pebble:\n    dir: /x\n    cache: true\n",
+		"a setting there is not": "storage:\n  backend: pebble\n  pebble:\n    dir: /x\n    flush: true\n",
+	}
+	for name, yaml := range cases {
+		l, err := Load(withFile(t, yaml), env{}.lookup)
+		if err == nil {
+			if _, err = l.StorageURL(); err == nil {
+				t.Errorf("%s: the storage was taken", name)
+			}
+		}
+	}
+	// A URL equal to the default's beside a backend is the default still,
+	// and the backend is taken.
+	l, err := Load(withFile(t, "storage:\n  url: sqlite:riverstream.db\n  backend: memory\n"), env{}.lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at, err := l.StorageURL(); err != nil || at != "memory://" {
+		t.Errorf("the default's URL beside a backend: %q, %v; want the backend's, memory://", at, err)
+	}
+}
+
 // TestEveryFileFieldReachesTheBroker has every field a configuration file
 // can name find its way into the broker's config, so that a field added to
 // File is never left unmapped by Broker.
@@ -384,6 +505,24 @@ func TestEveryFileFieldReachesTheBroker(t *testing.T) {
 	}
 	if level, err := loaded.Level(); err != nil || level != slog.LevelDebug {
 		t.Errorf("Level() = %v, %v; want debug", level, err)
+	}
+
+	// The storage's other way of being said: a backend by its name, with
+	// every setting under it. Each backend is named in turn, as only the
+	// named one's settings are read.
+	for backend, c := range map[string]struct {
+		storage Storage
+		want    string
+	}{
+		"sqlite": {Storage{Backend: "sqlite", SQLite: SQLite{Path: "/tmp/every-field.db", BusyTimeout: ptrTo(2 * time.Second), Synchronous: "full", MaxOpenConns: ptrTo(4), MaxOpenStreams: ptrTo(16), StreamIdleTimeout: ptrTo(time.Duration(0))}},
+			"sqlite:/tmp/every-field.db?busy_timeout=2s&max_open_conns=4&max_open_streams=16&stream_idle_timeout=0s&synchronous=full"},
+		"pebble": {Storage{Backend: "pebble", Pebble: Pebble{Dir: "/tmp/every-field-stream", Sync: true, Cache: "64MiB", MemTable: "1GiB"}},
+			"pebble:/tmp/every-field-stream?cache=64MiB&memtable=1GiB&sync=true"},
+	} {
+		cfg, err := (&Loaded{File: File{Storage: c.storage}}).Broker()
+		if err != nil || cfg.Storage.URL != c.want {
+			t.Errorf("the %s backend named by its name opens %q, %v; want %q", backend, cfg.Storage.URL, err, c.want)
+		}
 	}
 }
 

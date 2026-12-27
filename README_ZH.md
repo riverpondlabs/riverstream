@@ -97,6 +97,34 @@ log:
 （适合超出单个文件容纳范围的日志），也可以是 `memory://`（不保留任何数据）。存储
 会记住首次启动时的集群 id；若配置指定了不同的 id，则拒绝启动。
 
+在配置文件里，存储有两种写法：写成 URL，后端的选项放在查询串里；或者写后端的名
+字，它的选项放在以它命名的键下，这样比查询串易读：
+
+```yaml
+storage:
+  backend: pebble
+  pebble:
+    dir: /var/lib/riverstream/stream
+    sync: true               # 每次提交都落盘
+    cache: 64MiB             # 块缓存，默认 8MiB
+    memtable: 16MiB          # 内存表，默认 4MiB
+```
+
+```yaml
+storage:
+  backend: sqlite
+  sqlite:
+    path: /var/lib/riverstream/db
+    busy_timeout: 5s         # 写入等待另一个进程的锁多久
+    synchronous: normal      # off、normal 或 full
+    max_open_conns: 8        # 同时服务一个数据库读的连接数
+    max_open_streams: 128    # 同时打开多少个流的日志文件
+    stream_idle_timeout: 5m  # 流的文件闲置多久后关闭；0s 表示一直保持打开
+```
+
+一份文件只能用其中一种写法，不能两者都写。`-storage` 和 `RIVERSTREAM_STORAGE`
+始终接受 URL，给出的 URL 就是存储的全部，覆盖文件里的设定。
+
 `pebble:DIR` 在一个目录里保存日志结构的存储。在日志的任意深度读取代价相同，被
 删除日志占用的空间会随存储压实而回收，小写入的吞吐也高于 SQLite。目录由打开它
 的那个进程独占，因此 `user` 命令要在代理停止时运行。
@@ -116,6 +144,10 @@ log:
   riverstream user list
   riverstream user delete alice -mechanism SCRAM-SHA-512
   ```
+
+  `user` 命令访问的是代理配置所指定的存储：`-config` 或 `RIVERSTREAM_CONFIG` 指向
+  的文件、工作目录下的 `riverstream.yaml`；若给出 `-storage` 或
+  `RIVERSTREAM_STORAGE`，则其 URL 覆盖以上两者。
 
   代理运行期间创建的用户即刻生效。Kafka 管理客户端也可以通过
   `AlterUserScramCredentials` 和 `DescribeUserScramCredentials` 接口在线管理

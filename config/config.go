@@ -5,6 +5,11 @@
 // command line. The environment and the command line say the same things in
 // the same words, RIVERSTREAM_STORAGE and -storage, so that what a flag
 // does is what a variable does.
+//
+// The storage is the one thing a file says in two ways: as a URL, or as a
+// backend named by its name, with its settings under the key of its name.
+// The environment and the command line say it in a URL alone, and what they
+// say is the whole of it, in place of whatever the file said.
 package config
 
 import (
@@ -12,7 +17,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -103,11 +110,153 @@ type Kafka struct {
 	MaxTimestampLag *time.Duration `yaml:"max_timestamp_lag"`
 }
 
-// Storage selects the storage backend.
+// Storage selects the storage backend, and says how it is opened.
 type Storage struct {
 	// URL names the backend by its scheme: "sqlite:data/riverstream.db"
-	// keeps a file, and "memory://" keeps everything in memory.
+	// keeps a file, "pebble:data/riverstream" a directory, and "memory://"
+	// keeps everything in memory. The options a backend takes are its
+	// query, as "sqlite:data/db?synchronous=full". A URL is not written
+	// beside a backend.
 	URL string `yaml:"url"`
+	// Backend names the backend by its name: sqlite, pebble or memory. Its
+	// settings are then read from under the key of its name, rather than
+	// from a URL's query.
+	Backend string `yaml:"backend"`
+	// SQLite is how the SQLite backend is opened, when it is the backend.
+	SQLite SQLite `yaml:"sqlite"`
+	// Pebble is how the Pebble backend is opened, when it is the backend.
+	Pebble Pebble `yaml:"pebble"`
+}
+
+// SQLite is how the SQLite backend is opened. A field left out is the
+// backend's own default.
+type SQLite struct {
+	// Path is the database file, relative to the working directory or
+	// absolute. ":memory:" is a database that lives only in the process.
+	Path string `yaml:"path"`
+	// BusyTimeout is how long a write waits for another process's lock, as
+	// a Go duration such as "5s". Nil is 5s.
+	BusyTimeout *time.Duration `yaml:"busy_timeout"`
+	// Synchronous is how surely a commit survives: off, normal or full.
+	// Empty is normal.
+	Synchronous string `yaml:"synchronous"`
+	// MaxOpenConns is how many connections serve one database's reads at
+	// once. Nil is 8.
+	MaxOpenConns *int `yaml:"max_open_conns"`
+	// MaxOpenStreams is how many streams' log files are open at once. Nil
+	// is 128.
+	MaxOpenStreams *int `yaml:"max_open_streams"`
+	// StreamIdleTimeout is how long a stream's log file stays open without
+	// being used, as a Go duration such as "5m". Nil is 5m. Zero keeps
+	// every stream's file open.
+	StreamIdleTimeout *time.Duration `yaml:"stream_idle_timeout"`
+}
+
+// Pebble is how the Pebble backend is opened. A field left out is the
+// backend's own default.
+type Pebble struct {
+	// Dir is the directory the store is kept in, relative to the working
+	// directory or absolute.
+	Dir string `yaml:"dir"`
+	// Sync flushes every commit to the disk before it returns, where a
+	// commit is otherwise left to the operating system.
+	Sync bool `yaml:"sync"`
+	// Cache is the room the block cache may take, as 64MiB or a number of
+	// bytes. Empty is 8MiB.
+	Cache Size `yaml:"cache"`
+	// MemTable is the room a memory table takes before it is written out,
+	// as 16MiB or a number of bytes. Empty is 4MiB.
+	MemTable Size `yaml:"memtable"`
+}
+
+// Size is a number of bytes as a file writes it: a number, or a number with
+// a unit, as 64MiB.
+type Size string
+
+// UnmarshalYAML reads a size from a number or a string.
+func (s *Size) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Tag {
+	case "!!int", "!!str":
+		*s = Size(node.Value)
+		return nil
+	}
+	return fmt.Errorf("a size is a number of bytes, or a number with a unit such as 64MiB, not %s", node.ShortTag())
+}
+
+// storageURL is the URL that opens the storage, whichever way it was
+// described. The broker opens its storage by URL, so a backend named by its
+// name is said as one. It fails for a storage that is not one: that names
+// both a URL and a backend, or neither, or a backend there is not, or one
+// without where it is kept.
+func (s Storage) storageURL() (string, error) {
+	switch {
+	case s.URL != "" && s.Backend != "":
+		return "", errors.New("config: the storage names both a URL and a backend, and its settings are the one's or the other's")
+	case s.URL != "":
+		return s.URL, nil
+	case s.Backend == "":
+		return "", errors.New("config: the storage names neither a URL nor a backend")
+	case s.Backend == "sqlite":
+		return s.SQLite.storageURL()
+	case s.Backend == "pebble":
+		return s.Pebble.storageURL()
+	case s.Backend == "memory":
+		return "memory://", nil
+	}
+	return "", fmt.Errorf("config: the storage backend %q is not one of sqlite, pebble and memory", s.Backend)
+}
+
+// storageURL is the URL that opens the SQLite backend as described.
+func (s SQLite) storageURL() (string, error) {
+	if s.Path == "" {
+		return "", errors.New("config: the sqlite backend is named without a sqlite.path")
+	}
+	options := url.Values{}
+	if s.BusyTimeout != nil {
+		options.Set("busy_timeout", s.BusyTimeout.String())
+	}
+	if s.Synchronous != "" {
+		options.Set("synchronous", s.Synchronous)
+	}
+	if s.MaxOpenConns != nil {
+		options.Set("max_open_conns", strconv.Itoa(*s.MaxOpenConns))
+	}
+	if s.MaxOpenStreams != nil {
+		options.Set("max_open_streams", strconv.Itoa(*s.MaxOpenStreams))
+	}
+	if s.StreamIdleTimeout != nil {
+		options.Set("stream_idle_timeout", s.StreamIdleTimeout.String())
+	}
+	return backendURL("sqlite", s.Path, options), nil
+}
+
+// storageURL is the URL that opens the Pebble backend as described.
+func (p Pebble) storageURL() (string, error) {
+	if p.Dir == "" {
+		return "", errors.New("config: the pebble backend is named without a pebble.dir")
+	}
+	options := url.Values{}
+	if p.Sync {
+		options.Set("sync", "true")
+	}
+	if p.Cache != "" {
+		options.Set("cache", string(p.Cache))
+	}
+	if p.MemTable != "" {
+		options.Set("memtable", string(p.MemTable))
+	}
+	return backendURL("pebble", p.Dir, options), nil
+}
+
+// backendURL is the URL of a backend kept at where, with the options in its
+// query. Where is written as it is: the path is taken to be a path, and the
+// options are escaped as a query is.
+func backendURL(scheme, where string, options url.Values) string {
+	u := scheme + ":" + where
+	if len(options) > 0 {
+		u += "?" + options.Encode()
+	}
+	return u
 }
 
 // Engine configures the engine. A field left nil is the engine's default.
@@ -272,7 +421,13 @@ func Load(flags Flags, getenv func(string) (string, bool)) (*Loaded, error) {
 		flag, env string
 		apply     func(*File, string)
 	}{
-		{flags.Storage, EnvStorage, func(f *File, v string) { f.Storage.URL = v }},
+		{flags.Storage, EnvStorage, func(f *File, v string) {
+			// A URL from the command line or the environment names the
+			// backend in full, in place of whatever the file said, a
+			// backend by its name included.
+			f.Storage.URL = v
+			f.Storage.Backend = ""
+		}},
 		{flags.Addr, EnvAddr, func(f *File, v string) {
 			// The address is of the first listener, which is made
 			// when the file names none: a command line address is
@@ -296,8 +451,8 @@ func Load(flags Flags, getenv func(string) (string, bool)) (*Loaded, error) {
 	if len(l.File.Listeners) == 0 {
 		l.File.Listeners = defaultListeners("")
 	}
-	if l.File.Storage.URL == "" {
-		return nil, errors.New("config: the storage names no URL")
+	if _, err := l.File.Storage.storageURL(); err != nil {
+		return nil, err
 	}
 	return l, nil
 }
@@ -312,6 +467,12 @@ func (l *Loaded) readFile(path string) error {
 	dec.KnownFields(true)
 	if err := dec.Decode(&l.File); err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("config: parsing %s: %w", path, err)
+	}
+	// The defaults name a URL. A file that names a backend by its name
+	// means it in place of that URL: the two are not written together. A
+	// URL the file gives that is the default's is the default still.
+	if l.File.Storage.Backend != "" && l.File.Storage.URL == DefaultFile().Storage.URL {
+		l.File.Storage.URL = ""
 	}
 	l.Source = path
 	return nil
@@ -339,13 +500,25 @@ func defaultListeners(addr string) []Listener {
 	return []Listener{{Name: kafka.Name, Protocol: kafka.Name, Addr: addr, MaxConnections: &limit}}
 }
 
+// StorageURL is the URL that opens the storage the configuration names,
+// whichever way the file described it. It fails as Broker does for a storage
+// that is not one. A command that goes to the storage rather than to the
+// broker, as the user commands do, asks for it.
+func (l *Loaded) StorageURL() (string, error) {
+	return l.File.Storage.storageURL()
+}
+
 // Broker is the broker's configuration: what the file, the environment and
 // the command line worked out to. It fails for a value that is no value,
 // such as a log level that is not one.
 func (l *Loaded) Broker() (riverstream.Config, error) {
 	f := l.File
 	cfg := riverstream.DefaultConfig()
-	cfg.Storage.URL = f.Storage.URL
+	storage, err := f.Storage.storageURL()
+	if err != nil {
+		return cfg, err
+	}
+	cfg.Storage.URL = storage
 	cfg.ClusterID = f.ClusterID
 	if f.NodeID != nil {
 		cfg.NodeID = f.NodeID

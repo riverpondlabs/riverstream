@@ -218,3 +218,42 @@ func TestServeConfiguration(t *testing.T) {
 		}
 	}
 }
+
+// A configuration file names the storage by the backend's name, with the
+// backend's settings under it, and the broker serves from it: the operations
+// endpoint says the storage as the URL the broker was given for it.
+func TestServeNamesTheBackendInItsFile(t *testing.T) {
+	dir := filepath.ToSlash(filepath.Join(t.TempDir(), "stream"))
+	file := filepath.Join(t.TempDir(), "broker.yaml")
+	yaml := "storage:\n  backend: pebble\n  pebble:\n    dir: " + dir + "\n    sync: true\ncluster_id: named-in-file\n"
+	if err := os.WriteFile(file, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := runServe(t, "-config", file, "-addr", "127.0.0.1:0", "-admin-addr", "127.0.0.1:0")
+	defer s.stop(t)
+	kafkaAddr := s.await(t, kafkaAddrLine)
+	adminAddr := s.await(t, adminAddrLine)
+
+	ctx := context.Background()
+	c, err := kafkaclient.Dial(ctx, kafkaAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Request(ctx, &kmsg.MetadataRequest{Version: 12})
+	_ = c.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta := resp.(*kmsg.MetadataResponse); meta.ClusterID == nil || *meta.ClusterID != "named-in-file" {
+		t.Errorf("the metadata names cluster %v, want the file's", meta.ClusterID)
+	}
+	stats, err := http.Get("http://" + adminAddr + "/stats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(stats.Body)
+	_ = stats.Body.Close()
+	if want := "\"storage\": \"pebble:" + dir + "?sync=true\""; stats.StatusCode != http.StatusOK || !strings.Contains(string(body), want) {
+		t.Errorf("stats: %d %s; want it to say %s", stats.StatusCode, body, want)
+	}
+}

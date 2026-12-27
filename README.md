@@ -106,6 +106,36 @@ Storage is `sqlite:PATH` (WAL mode, one writer, safe for one broker process),
 that keeps nothing. The storage keeps the cluster's id from its first start; a
 config naming another id is refused.
 
+In a file the storage is named in either of two ways: as a URL, whose query
+carries the backend's options, or by the backend's name with its options
+under the key of that name, which reads better than a query string:
+
+```yaml
+storage:
+  backend: pebble
+  pebble:
+    dir: /var/lib/riverstream/stream
+    sync: true               # flush every commit to the disk
+    cache: 64MiB             # the block cache; 8MiB by default
+    memtable: 16MiB          # a memory table; 4MiB by default
+```
+
+```yaml
+storage:
+  backend: sqlite
+  sqlite:
+    path: /var/lib/riverstream/db
+    busy_timeout: 5s         # how long a write waits for another process's lock
+    synchronous: normal      # off, normal or full
+    max_open_conns: 8        # how many connections serve one database's reads
+    max_open_streams: 128    # how many streams' log files are open at once
+    stream_idle_timeout: 5m  # how long a stream's file stays open unused; 0s keeps all
+```
+
+A file names the storage one way or the other, not both. `-storage` and
+`RIVERSTREAM_STORAGE` always take a URL, and the URL they give is the whole of
+the storage, over whatever the file said.
+
 `pebble:DIR` keeps a log-structured store in a directory. A read costs the
 same at any depth of the log, the room a deleted log took is reclaimed as the
 store compacts, and it takes more small writes a second than SQLite does. The
@@ -127,6 +157,11 @@ are run while the broker is stopped.
   riverstream user list
   riverstream user delete alice -mechanism SCRAM-SHA-512
   ```
+
+  A `user` command goes to the storage the broker's configuration names: the
+  file `-config` or `RIVERSTREAM_CONFIG` names, `riverstream.yaml` in the
+  working directory, and over either, the URL that `-storage` or
+  `RIVERSTREAM_STORAGE` gives.
 
   A user made while the broker serves is let in from then on. Kafka admin
   clients manage SCRAM credentials over the wire as well, through the

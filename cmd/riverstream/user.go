@@ -13,19 +13,21 @@ import (
 
 	"github.com/riverpondlabs/riverstream"
 	"github.com/riverpondlabs/riverstream/auth"
+	"github.com/riverpondlabs/riverstream/config"
 	"github.com/riverpondlabs/riverstream/errors"
 	"github.com/riverpondlabs/riverstream/store"
 	"golang.org/x/term"
 )
 
-// defaultStorage is the storage the user commands keep credentials in when
-// none is named and the environment says nothing.
-const defaultStorage = "sqlite:riverstream.db"
-
 // userRun administers the users a broker authenticates, in the storage that
 // keeps their credentials: "riverstream user add NAME", "user delete NAME"
 // and "user list". A broker reads the credentials as clients authenticate,
 // so a user made while it serves is let in from then on.
+//
+// The storage is the broker's: the one -storage names, or the one the
+// broker's configuration file names when no URL does, found as the broker
+// finds it. A storage held by the broker while it serves, as a Pebble store
+// is, has its users made while it is stopped.
 func userRun(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return usageErrorf("user needs a subcommand: add, delete or list")
@@ -48,6 +50,13 @@ func userRun(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			return usageErrorf("user add takes the user's name")
 		}
 		name := positional[0]
+		// The storage is found before the password is asked for: a file
+		// the broker would refuse is refused here, and not after the
+		// password is typed.
+		at, err := opts.storageURL()
+		if err != nil {
+			return err
+		}
 		if password == "" {
 			password = os.Getenv("RIVERSTREAM_PASSWORD")
 		}
@@ -58,7 +67,7 @@ func userRun(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			}
 			password = prompted
 		}
-		creds, closeStore, err := opts.open(ctx)
+		creds, closeStore, err := openPrincipals(ctx, at)
 		if err != nil {
 			return err
 		}
@@ -156,6 +165,7 @@ func userRun(ctx context.Context, args []string, stdout, stderr io.Writer) error
 // are kept, and which mechanisms are spoken of.
 type userOptions struct {
 	storage    string
+	configFile string
 	mechanisms mechanismsFlag
 }
 
@@ -166,7 +176,8 @@ func (o *userOptions) flags(fs *flag.FlagSet) {
 }
 
 func (o *userOptions) storageFlag(fs *flag.FlagSet) {
-	fs.StringVar(&o.storage, "storage", "", "the storage keeping the credentials; RIVERSTREAM_STORAGE, or "+defaultStorage)
+	fs.StringVar(&o.storage, "storage", "", "the storage keeping the credentials, as a URL; RIVERSTREAM_STORAGE, the configuration file's, or "+config.DefaultFile().Storage.URL)
+	fs.StringVar(&o.configFile, "config", "", "the configuration file naming the storage; RIVERSTREAM_CONFIG, or "+config.DefaultPath+" when it is there")
 }
 
 // named is the mechanisms asked for, and every one when none was.
@@ -177,24 +188,47 @@ func (o *userOptions) named() []string {
 	return o.mechanisms
 }
 
-// open opens the storage and returns its credentials, with what closes it.
+// storageURL is the URL of the storage the credentials are kept in: the one
+// -storage names, then the one the environment does, then the one the
+// broker's configuration names, which is the default's when there is no
+// file. The configuration fails here as it does for the broker, so that a
+// file the broker would refuse is refused before the storage is opened.
+func (o *userOptions) storageURL() (string, error) {
+	if o.storage != "" {
+		return o.storage, nil
+	}
+	if at := os.Getenv(config.EnvStorage); at != "" {
+		return at, nil
+	}
+	loaded, err := config.Load(config.Flags{Config: o.configFile}, os.LookupEnv)
+	if err != nil {
+		return "", err
+	}
+	return loaded.StorageURL()
+}
+
+// open opens the storage the options name and returns its credentials, with
+// what closes it.
 func (o *userOptions) open(ctx context.Context) (store.PrincipalStore, func() error, error) {
+	at, err := o.storageURL()
+	if err != nil {
+		return nil, func() error { return nil }, err
+	}
+	return openPrincipals(ctx, at)
+}
+
+// openPrincipals opens the storage at the URL and returns its credentials,
+// with what closes it.
+func openPrincipals(ctx context.Context, at string) (store.PrincipalStore, func() error, error) {
 	none := func() error { return nil }
-	url := o.storage
-	if url == "" {
-		url = os.Getenv("RIVERSTREAM_STORAGE")
-	}
-	if url == "" {
-		url = defaultStorage
-	}
-	backend, err := riverstream.DefaultRegistry().Open(ctx, url)
+	backend, err := riverstream.DefaultRegistry().Open(ctx, at)
 	if err != nil {
 		return nil, none, err
 	}
 	creds, ok := store.AsPrincipalStore(backend)
 	if !ok {
 		_ = backend.Close()
-		return nil, none, fmt.Errorf("the storage at %s keeps no credentials", url)
+		return nil, none, fmt.Errorf("the storage at %s keeps no credentials", at)
 	}
 	return creds, backend.Close, nil
 }
