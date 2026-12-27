@@ -1,7 +1,7 @@
-// Package riverstream is a SQLite-backed message broker that speaks the
-// Apache Kafka protocol. It is built for tests and local data lake sidecars:
-// small enough to embed in a test binary, and compatible with the Kafka
-// clients an application already uses.
+// Package riverstream is a message broker over an embedded store, SQLite by
+// default, that speaks the Apache Kafka protocol. It is built for tests and
+// local data lake sidecars: small enough to embed in a test binary, and
+// compatible with the Kafka clients an application already uses.
 //
 // The broker is assembled from three independent parts. The storage port
 // (package store) persists streams, records, consumer groups and users; the

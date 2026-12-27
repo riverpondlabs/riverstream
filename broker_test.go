@@ -364,7 +364,37 @@ func TestNewRefusesWhatItCannotServe(t *testing.T) {
 // A storage holds one cluster: the id is made at the first start, kept after,
 // and a config naming another is refused.
 func TestClusterIDIsKept(t *testing.T) {
-	storage := "sqlite:" + filepath.Join(t.TempDir(), "riverstream.db")
+	for _, backend := range []struct{ name, url string }{
+		{"sqlite", "sqlite:" + filepath.Join(t.TempDir(), "riverstream.db")},
+		{"pebble", "pebble:" + filepath.Join(t.TempDir(), "riverstream")},
+	} {
+		t.Run(backend.name, func(t *testing.T) { clusterIDIsKeptByAFile(t, backend.url) })
+	}
+
+	// A cluster id named for a storage with none is kept by it.
+	fresh := riverstream.DefaultConfig()
+	fresh.Storage.URL, fresh.ClusterID = "memory://", "named-cluster"
+	fresh.Listeners[0].Addr, fresh.Logger = "127.0.0.1:0", quiet()
+	b, err := riverstream.New(fresh)
+	if err != nil || b.ClusterID() != "named-cluster" {
+		t.Fatalf("a named cluster: %v, %q", err, b.ClusterID())
+	}
+	held, err := b.Store().MetaGet(context.Background(), store.MetaClusterID)
+	if err != nil || held != "named-cluster" {
+		t.Errorf("the storage keeps cluster %q, %v", held, err)
+	}
+	_ = b.Close()
+	// Unknown schemes are refused by the default registry, and the known
+	// ones are served by it.
+	if _, err := riverstream.DefaultRegistry().Open(context.Background(), "ftp://x"); !stderrors.Is(err, errors.Unsupported) {
+		t.Errorf("an unknown scheme: %v", err)
+	}
+}
+
+// clusterIDIsKeptByAFile is TestClusterIDIsKept for a storage that keeps
+// what it is given from one start to the next.
+func clusterIDIsKeptByAFile(t *testing.T, storage string) {
+	t.Helper()
 	cfg := riverstream.DefaultConfig()
 	cfg.Storage.URL, cfg.ClusterID = storage, ""
 	cfg.Listeners[0].Addr = "127.0.0.1:0"
@@ -399,24 +429,6 @@ func TestClusterIDIsKept(t *testing.T) {
 	if b, err := riverstream.New(other); err == nil {
 		b.Close()
 		t.Error("a config naming another cluster than the storage holds was served")
-	}
-	// A cluster id named for a storage with none is kept by it.
-	fresh := riverstream.DefaultConfig()
-	fresh.Storage.URL, fresh.ClusterID = "memory://", "named-cluster"
-	fresh.Listeners[0].Addr, fresh.Logger = "127.0.0.1:0", quiet()
-	b, err = riverstream.New(fresh)
-	if err != nil || b.ClusterID() != "named-cluster" {
-		t.Fatalf("a named cluster: %v, %q", err, b.ClusterID())
-	}
-	held, err := b.Store().MetaGet(context.Background(), store.MetaClusterID)
-	if err != nil || held != "named-cluster" {
-		t.Errorf("the storage keeps cluster %q, %v", held, err)
-	}
-	_ = b.Close()
-	// Unknown schemes are refused by the default registry, and the known
-	// ones are served by it.
-	if _, err := riverstream.DefaultRegistry().Open(context.Background(), "ftp://x"); !stderrors.Is(err, errors.Unsupported) {
-		t.Errorf("an unknown scheme: %v", err)
 	}
 }
 

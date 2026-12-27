@@ -1,5 +1,6 @@
-// Command riverstream runs a Kafka-compatible message broker backed by
-// SQLite, and administers it over the Kafka protocol.
+// Command riverstream runs a Kafka-compatible message broker over an embedded
+// store (SQLite by default, or Pebble), and administers it over the Kafka
+// protocol.
 //
 // Run a broker with "riverstream serve", then list its topics with
 // "riverstream topic list" or pipe records through it with "riverstream cat".
@@ -93,7 +94,7 @@ func allCommands() []command {
 	}
 }
 
-const usageText = `riverstream is a SQLite-backed, Kafka-compatible message broker.
+const usageText = `riverstream is a Kafka-compatible message broker, backed by SQLite or Pebble.
 
 Usage:
 

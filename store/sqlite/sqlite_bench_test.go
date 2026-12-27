@@ -107,3 +107,32 @@ func BenchmarkExtents(b *testing.B) {
 		}
 	})
 }
+
+// BenchmarkReadDeep measures reading one batch at the end of a log of a
+// hundred thousand, which is where a read that scans the log from its start
+// shows.
+func BenchmarkReadDeep(b *testing.B) {
+	const depth = 100_000
+	s, err := Open(context.Background(), filepath.Join(b.TempDir(), "stream.db"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	if _, err := s.CreateStream(ctx, domain.NewStream{Name: "orders", Partitions: 1}); err != nil {
+		b.Fatal(err)
+	}
+	ref := domain.PartitionRef{Stream: "orders", Partition: 0}
+	one := batch(1, 1)
+	for range depth {
+		if _, err := s.Append(ctx, ref, []*record.Batch{one}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := s.Read(ctx, ref, depth-1, domain.ReadLimit{MaxBytes: 1 << 20}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

@@ -101,9 +101,16 @@ log:
   level: info
 ```
 
-Storage is `sqlite:PATH` (WAL mode, one writer, safe for one broker process)
-or `memory://` for a broker that keeps nothing. The storage keeps the
-cluster's id from its first start; a config naming another id is refused.
+Storage is `sqlite:PATH` (WAL mode, one writer, safe for one broker process),
+`pebble:DIR` for a log that outgrows one file, or `memory://` for a broker
+that keeps nothing. The storage keeps the cluster's id from its first start; a
+config naming another id is refused.
+
+`pebble:DIR` keeps a log-structured store in a directory. A read costs the
+same at any depth of the log, the room a deleted log took is reclaimed as the
+store compacts, and it takes more small writes a second than SQLite does. The
+directory is held by the one process that opened it, so the `user` commands
+are run while the broker is stopped.
 
 ### Security
 

@@ -15,6 +15,7 @@ import (
 	"github.com/riverpondlabs/riverstream/protocol/kafka"
 	"github.com/riverpondlabs/riverstream/store"
 	"github.com/riverpondlabs/riverstream/store/mem"
+	"github.com/riverpondlabs/riverstream/store/pebble"
 	"github.com/riverpondlabs/riverstream/store/sqlite"
 )
 
@@ -61,7 +62,8 @@ type Config struct {
 // Storage selects the storage backend. One of URL or Open names it.
 type Storage struct {
 	// URL names the backend by its scheme and configures it with the rest:
-	// "sqlite:data/riverstream.db" keeps a file, and "memory://" keeps
+	// "sqlite:data/riverstream.db" keeps a file, "pebble:data/riverstream"
+	// keeps a directory made for larger logs, and "memory://" keeps
 	// everything in memory.
 	URL string
 	// Open opens a backend directly, for a caller that has one already or
@@ -129,7 +131,7 @@ const defaultNodeID = 1
 const DefaultMaxConnections = 1000
 
 // DefaultRegistry is the storage backends a broker opens, by URL scheme:
-// sqlite and memory.
+// sqlite, pebble and memory.
 func DefaultRegistry() *store.Registry {
 	return defaultRegistry()
 }
@@ -137,6 +139,7 @@ func DefaultRegistry() *store.Registry {
 var defaultRegistry = sync.OnceValue(func() *store.Registry {
 	r := store.NewRegistry()
 	r.Register(sqlite.Scheme, sqlite.Factory)
+	r.Register(pebble.Scheme, pebble.Factory)
 	r.Register(mem.Scheme, mem.Factory)
 	return r
 })

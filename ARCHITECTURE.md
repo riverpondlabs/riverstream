@@ -20,7 +20,7 @@ engine/               streaming semantics: produce, fetch, groups, retention
 domain/               the vocabulary: streams, partitions, offsets, and the
       │               producer state a batch carries. Depends on record alone.
 store/                ports: StreamStore, LogStore, ProducerStore, GroupStore…
-  sqlite/  mem/        backends. storetest/ is the suite both must pass
+  pebble/ sqlite/ mem/   backends. storetest/ is the suite each must pass
       │
 record/  errors/       the batch format every log is kept in; the error codes
 ```
@@ -186,6 +186,19 @@ its own back, keeps a reader's wake-ups in its own memory, and remembers
 where compaction last left each partition; the store remembers each
 partition's watermarks. A broker that
 is to share a storage with another belongs on a backend built for it.
+
+**A log that outgrows a file goes to Pebble.** The same port is served by a
+log-structured store, for a broker that writes more than SQLite takes in
+stride. Every record of a stream is under the stream's id, so a stream
+deleted is a range deleted, whatever it holds. A batch is a header kept
+beside its bytes, so that finding an offset or a timestamp, and telling
+where the batches reach (`Extents`), read headers alone; a read at the end of
+a long log costs what a read at its start does. A method is one batch of
+writes, applied whole or not at all. What a deletion leaves is given back as
+the store compacts, so there is no `VacuumStore` and an idle vacuum leaves it
+alone: nothing is reclaimable that compaction has not taken. What it gives up
+is the file: a store is a directory, held by the one process that opened it,
+and read by no tool but the broker's.
 
 **An empty group is forgotten in its time.** A group with no member and no
 committed position is deleted after `EmptyGroupTTL` (7 days, Kafka's
